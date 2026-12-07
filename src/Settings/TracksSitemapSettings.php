@@ -1,0 +1,84 @@
+<?php
+
+declare(strict_types=1);
+
+namespace SkyRaptor\LaravelSitemap\Settings;
+
+use Illuminate\Support\Facades\DB;
+use LogicException;
+use Spatie\LaravelSettings\SettingsRepositories\DatabaseSettingsRepository;
+use Spatie\LaravelSettings\Support\SettingsCacheFactory;
+
+trait TracksSitemapSettings
+{
+    private ?string $sitemapCacheRevision = null;
+
+    public function __get(mixed $name): mixed
+    {
+        if ($this->sitemapCacheRevision === null && DB::transactionLevel() === 0
+            && app(SettingsCacheFactory::class)->build(static::repository())->isEnabled()) {
+            $this->sitemapCacheRevision = RevisionedSettingsCache::revision(static::class);
+        }
+
+        return parent::__get($name);
+    }
+
+    public function refresh(): self
+    {
+        $this->sitemapCacheRevision = DB::transactionLevel() === 0
+            && app(SettingsCacheFactory::class)->build(static::repository())->isEnabled()
+            ? RevisionedSettingsCache::revision(static::class)
+            : null;
+
+        parent::refresh();
+
+        return $this;
+    }
+
+    /** @return array<string, mixed> */
+    public function __serialize(): array
+    {
+        $values = parent::__serialize();
+        $values['_sitemapCacheRevision'] = DB::transactionLevel() === 0 ? $this->sitemapCacheRevision : null;
+
+        return $values;
+    }
+
+    /** @param array<string, mixed> $data */
+    public function __unserialize(array $data): void
+    {
+        $revision = $data['_sitemapCacheRevision'] ?? null;
+        unset($data['_sitemapCacheRevision']);
+        parent::__unserialize($data);
+        $this->sitemapCacheRevision = is_string($revision) ? $revision : null;
+    }
+
+    public function sitemapCacheRevision(): ?string
+    {
+        return $this->sitemapCacheRevision;
+    }
+
+    public function setSitemapCacheRevision(?string $revision): void
+    {
+        $this->sitemapCacheRevision = $revision;
+    }
+
+    public function save(): self
+    {
+        $repository = static::repository() ?? config('settings.default_repository');
+        $type = config("settings.repositories.{$repository}.type");
+        $connection = config("settings.repositories.{$repository}.connection") ?? DB::getDefaultConnection();
+
+        if ($type !== DatabaseSettingsRepository::class || $connection !== DB::getDefaultConnection()) {
+            throw new LogicException('Tracked settings must use the default database connection.');
+        }
+
+        $this->sitemapCacheRevision = null;
+
+        return DB::transaction(function (): self {
+            parent::save();
+
+            return $this;
+        });
+    }
+}

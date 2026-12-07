@@ -22,20 +22,32 @@ Use this skill when a Laravel application needs to integrate the Laravel Sitemap
 - confirm the app is a Laravel project
 - inspect the target code paths where the package should be applied
 
-### 2. Apply the package's public API
+### 2. Configure entries and tracking
 
-Document how to integrate Laravel Sitemap here, replacing this placeholder with the integration steps for your package.
+- Publish `laravel-sitemap-config` and `laravel-sitemap-migrations`; run migrations.
+- Register explicit `SitemapEntry` classes in `laravel-sitemap.entries`. Define `getUrl()`, `MODIFICATION_PAGE`, and tracked models; add `TracksSitemapChanges` to those models.
+- Override `trackedModelQueries()` only for constrained cold-start queries and `shouldTrackModelChange()` for conditional model events.
+- For Spatie Settings, explicitly enable `settings_integration`, declare tracked settings, and use the package's `TrackedSettings` interface and `TracksSitemapSettings` trait.
+- For application-specific media events, override `usesMedia()` and call `app(LaravelSitemap::class)->mediaChanged($id)` after the media change.
+
+### 3. Operate the queue
+
+- After deployment run `sitemap:set-deployment-timestamp` and `sitemap:generate`.
+- Schedule `sitemap:recover` every minute and keep queue workers and the scheduler running.
+- Share the configured lock-capable cache, default lock-capable cache, and default database among processes. Read revisions from the primary database.
+- `/sitemap.xml` returns the last generated XML or HTTP 503 and queues generation when missing.
 
 ## Rules, References, and Templates
 
 Read before executing:
 
-- no additional resource files for this skill
+- See the package README for configuration, existing-table adoption, cache and operational limitations.
 
 ## Examples
 
-- describe a representative integration scenario for Laravel Sitemap
+- Call `SitemapChanges::record(['blog'])` inside a database transaction for a bulk change that bypasses model events.
 
 ## Anti-patterns
 
 - do not document package internals here; keep the skill focused on adoption in Laravel apps
+- do not assume storage writes and media events are atomic or that bulk and muted events are tracked automatically

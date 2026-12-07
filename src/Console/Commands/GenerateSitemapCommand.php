@@ -5,25 +5,27 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Console\Commands;
 
 use Illuminate\Console\Command;
+use SkyRaptor\LaravelSitemap\SitemapChanges;
 
-class LaravelSitemapCommand extends Command
+class GenerateSitemapCommand extends Command
 {
     /**
      * The command signature.
      */
-    protected $signature = 'laravel-sitemap:placeholder';
+    protected $signature = 'sitemap:generate';
 
     /**
      * The command description.
      */
-    protected $description = 'Placeholder Artisan command shipped by the package laravel-sitemap.';
+    protected $description = 'Queue generation of the sitemap.';
 
     /**
      * Execute the console command.
      */
     public function handle(): int
     {
-        $this->line('LaravelSitemap placeholder command executed.');
+        SitemapChanges::record([]);
+        $this->info('Sitemap generation queued.');
 
         return self::SUCCESS;
     }

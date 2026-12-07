@@ -1,0 +1,31 @@
+<?php
+
+declare(strict_types=1);
+
+namespace SkyRaptor\LaravelSitemap;
+
+use Illuminate\Database\Eloquent\Model;
+
+class SitemapObserver
+{
+    public function saved(Model $model): void
+    {
+        if ($model->wasRecentlyCreated || $model->wasChanged()) {
+            $this->record($model, 'saved');
+        }
+    }
+
+    public function deleted(Model $model): void
+    {
+        $this->record($model, 'deleted');
+    }
+
+    private function record(Model $model, string $event): void
+    {
+        $pages = app(LaravelSitemap::class)->pagesForModel($model, $event);
+
+        if ($pages !== []) {
+            SitemapChanges::record($pages, $model->getConnectionName());
+        }
+    }
+}

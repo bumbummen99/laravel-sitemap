@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Facades\Artisan;
 use SkyRaptor\LaravelSitemap\LaravelSitemap;
 
 it('resolves the singleton', function () {
@@ -13,11 +14,9 @@ it('returns the same instance from the container', function () {
 });
 
 it('merges the package config', function () {
-    expect(config('laravel-sitemap.placeholder'))->toBe('default');
+    expect(config('laravel-sitemap.cache_store'))->toBe('redis');
 });
 
 it('registers the artisan command', function () {
-    $this->artisan('laravel-sitemap:placeholder')
-        ->expectsOutputToContain('LaravelSitemap placeholder command executed.')
-        ->assertSuccessful();
+    expect(Artisan::all())->toHaveKey('sitemap:generate');
 });

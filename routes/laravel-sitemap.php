@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
-// use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Route;
+use SkyRaptor\LaravelSitemap\Http\SitemapController;
 
-// Route::get('laravel-sitemap', fn () => 'LaravelSitemap placeholder route.')->name('laravel-sitemap.placeholder');
+Route::get('sitemap.xml', SitemapController::class)->name('sitemap');

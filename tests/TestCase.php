@@ -6,12 +6,14 @@ namespace SkyRaptor\LaravelSitemap\Tests;
 
 use Orchestra\Testbench\TestCase as Orchestra;
 use SkyRaptor\LaravelSitemap\LaravelSitemapServiceProvider;
+use Spatie\Sitemap\SitemapServiceProvider;
 
 abstract class TestCase extends Orchestra
 {
     protected function getPackageProviders($app): array
     {
         return [
+            SitemapServiceProvider::class,
             LaravelSitemapServiceProvider::class,
         ];
     }

@@ -10,7 +10,7 @@
     <a href="https://packagist.org/packages/skyraptor/laravel-sitemap"><img src="https://img.shields.io/packagist/dt/skyraptor/laravel-sitemap.svg?style=flat-square" alt="Total Downloads"></a>
 </p>
 
-Opinionated wrapper for Spatie Laravel Sitemap.
+Queued sitemap generation with durable change tracking, built on Spatie Laravel Sitemap.
 
 ## Installation
 
@@ -41,9 +41,100 @@ php artisan vendor:publish --tag="laravel-sitemap-migrations"
 php artisan migrate
 ```
 
+For an existing application already using the `sitemap_page_modifications` and `sitemap_rebuilds` tables, retain its existing migrations rather than creating those tables twice. The page-modification table must include `cache_version`.
+
 ## Usage
 
-<!-- Add a basic usage example here. -->
+Define an entry for each sitemap URL:
+
+```php
+use App\Models\Post;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use SkyRaptor\LaravelSitemap\SitemapEntry;
+
+class BlogEntry extends SitemapEntry
+{
+    public const ?string MODIFICATION_PAGE = 'blog';
+
+    public const array TRACKED_MODELS = [Post::class];
+
+    public function getUrl(): string
+    {
+        return route('blog');
+    }
+
+    /** @return list<Builder<Post>> */
+    protected function trackedModelQueries(): array
+    {
+        return [Post::query()->where('published', true)];
+    }
+
+    public function shouldTrackModelChange(Model $model, string $event): bool
+    {
+        return $model instanceof Post && (
+            $model->wasChanged('published')
+            || ($model->published && ($event === 'deleted' || $model->wasRecentlyCreated || $model->wasChanged()))
+        );
+    }
+}
+```
+
+List entry classes in `config/laravel-sitemap.php`:
+
+```php
+'entries' => [BlogEntry::class],
+'cache_store' => 'redis',
+```
+
+Each tracked Eloquent model must use `SkyRaptor\LaravelSitemap\TracksSitemapChanges`. The package registers observers for configured models. The trait wraps individual saves and deletes in a transaction so the page timestamp and rebuild request commit with the change. Use `shouldTrackModelChange()` when only some changes affect a page; it receives `saved` or `deleted`. For a model without a custom query, cold-start timestamps use its latest `updated_at` automatically.
+
+Pages with a `MODIFICATION_PAGE` use their recorded modification time as `lastmod`. Until one exists, the newest tracked model update or deployment timestamp is used. Set `public const bool UPDATED_ON_DEPLOYMENT = true;` on an entry to include later deployments. An entry without a modification page uses the deployment timestamp and must not track models or settings.
+
+The package serves `/sitemap.xml` from the last successful build. If the cache is missing, it queues a build and returns HTTP 503 with `Retry-After`. Remove any competing route or legacy `public/sitemap.xml`.
+
+### Deployment and recovery
+
+After migrations and deployment, restart web and worker processes, then run:
+
+```bash
+php artisan sitemap:set-deployment-timestamp
+php artisan sitemap:generate
+```
+
+Generation is queued, not synchronous. Schedule recovery in the host application:
+
+```php
+use Illuminate\Support\Facades\Schedule;
+
+Schedule::command('sitemap:recover')->everyMinute();
+```
+
+Run the scheduler and asynchronous queue workers continuously. Recovery requeues missing or pending work, including a failed post-commit dispatch or exhausted retries. Monitor queue and scheduler errors. Workers must enforce the job's 90-second timeout, and the queue retry or visibility timeout must exceed it.
+
+All web, worker and scheduler processes must share the configured sitemap cache store, a shared default cache store supporting atomic locks, and the default database connection. The sitemap store must also support atomic locks. The default sitemap store is Redis. Page and revision reads must use the primary database, not a lagging replica.
+
+### Settings integration
+
+Install `spatie/laravel-settings` version 3.10.2 or newer in the 3.x series. Set `settings_integration` to `true` in the package configuration, then declare settings on the entry:
+
+```php
+public const array TRACKED_SETTINGS = [SiteSettings::class];
+```
+
+Each tracked settings class must implement `SkyRaptor\LaravelSitemap\Settings\TrackedSettings` and use `SkyRaptor\LaravelSitemap\Settings\TracksSitemapSettings`. Tracked settings must use Spatie's database repository on Laravel's default database connection.
+
+The optional integration replaces Spatie's settings cache factory and event subscriber so cached tracked settings are checked against committed page revisions. Untracked settings keep the normal cache behavior. If settings caching is enabled, deploy this integration to all web, worker and scheduler processes together: old processes cannot understand the revisioned cache format. Existing unversioned cached tracked settings are ignored.
+
+### Other changes and page caches
+
+For changes that cannot be observed through individual model saves or settings saves, call `SitemapChanges::record(['blog'])` inside the same database transaction as the change. Direct SQL, bulk Eloquent updates or deletes, and muted model events are not automatically tracked.
+
+For application page data cached with tags, `PageCache::remember($page, $key, $tags, $callback)` uses a per-page database revision and a one-day TTL. This prevents a delayed stale cache write from becoming the current page cache. It uses the default cache store, which must support tags. It bypasses the cache within database transactions.
+
+Media mapping is application-specific: override `usesMedia(int|string $id)` on entries and call `app(LaravelSitemap::class)->mediaChanged($id)` from the application's media event listeners. This is best-effort: file storage and the database cannot commit atomically, so a crash between a file write and its event can be missed. Recovery cannot detect changes that were never recorded.
+
+On cold start, model timestamps cannot reconstruct earlier deletions or unpublishing. For manual database integrations, ensure the underlying data and sitemap records use the same default database connection.
 
 ## Changelog
 

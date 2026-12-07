@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 return [
 
-    'placeholder' => 'default',
+    'entries' => [],
+
+    'cache_store' => 'redis',
+
+    'settings_integration' => false,
 
 ];
