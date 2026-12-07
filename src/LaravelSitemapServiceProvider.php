@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace LaravelSitemap\LaravelSitemap;
+namespace SkyRaptor\LaravelSitemap;
 
 use Illuminate\Support\ServiceProvider;
-use LaravelSitemap\LaravelSitemap\Console\Commands\LaravelSitemapCommand;
+use SkyRaptor\LaravelSitemap\Console\Commands\LaravelSitemapCommand;
 
 class LaravelSitemapServiceProvider extends ServiceProvider
 {

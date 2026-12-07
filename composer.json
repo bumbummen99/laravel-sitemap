@@ -32,12 +32,12 @@
     },
     "autoload": {
         "psr-4": {
-            "LaravelSitemap\\LaravelSitemap\\": "src/"
+            "SkyRaptor\\LaravelSitemap\\": "src/"
         }
     },
     "autoload-dev": {
         "psr-4": {
-            "LaravelSitemap\\LaravelSitemap\\Tests\\": "tests/",
+            "SkyRaptor\\LaravelSitemap\\Tests\\": "tests/",
             "Workbench\\App\\": "workbench/app/",
             "Workbench\\Database\\Factories\\": "workbench/database/factories/",
             "Workbench\\Database\\Seeders\\": "workbench/database/seeders/"
@@ -87,10 +87,10 @@
     "extra": {
         "laravel": {
             "providers": [
-                "LaravelSitemap\\LaravelSitemap\\LaravelSitemapServiceProvider"
+                "SkyRaptor\\LaravelSitemap\\LaravelSitemapServiceProvider"
             ],
             "aliases": {
-                "LaravelSitemap": "LaravelSitemap\\LaravelSitemap\\Facades\\LaravelSitemap"
+                "LaravelSitemap": "SkyRaptor\\LaravelSitemap\\Facades\\LaravelSitemap"
             }
         }
     },

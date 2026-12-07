@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace LaravelSitemap\LaravelSitemap\Tests;
+namespace SkyRaptor\LaravelSitemap\Tests;
 
-use LaravelSitemap\LaravelSitemap\LaravelSitemapServiceProvider;
 use Orchestra\Testbench\TestCase as Orchestra;
+use SkyRaptor\LaravelSitemap\LaravelSitemapServiceProvider;
 
 abstract class TestCase extends Orchestra
 {

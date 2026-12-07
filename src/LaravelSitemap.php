@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace LaravelSitemap\LaravelSitemap;
+namespace SkyRaptor\LaravelSitemap;
 
 class LaravelSitemap
 {
