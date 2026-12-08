@@ -41,33 +41,45 @@ class SitemapGenerator
             $entries = $this->entriesByKey($this->sitemap->entries());
             $renderAll = $this->snapshots->publishedFullVersion() !== $rebuild->full_version;
             $entryKeys = array_keys($entries);
-            $changedResults = $this->renderOutdatedEntries($entries, $renderAll);
+            $candidateResults = $this->snapshots->candidateResultsFor(
+                $rebuild->requested_version,
+                $rebuild->full_version,
+                $entryKeys,
+            );
+            $changedResults = $this->renderOutdatedEntries($entries, $renderAll, $candidateResults);
             $renderedEntries = SitemapEntryResult::renderedInOrder(
                 $entryKeys,
                 $this->database->connection()->getNameWithReadWriteType(),
                 $changedResults,
             );
             $files = $this->renderer->assemble($renderedEntries, $options);
-
-            if (! $this->snapshots->commitBuild(
-                $entryKeys,
-                $options,
-                $rebuild->full_version,
+            $this->snapshots->stageCandidateResults(
                 $rebuild->requested_version,
+                $rebuild->full_version,
                 $changedResults,
-            )) {
-                return null;
-            }
+            );
 
-            return $this->database->connection()->transaction(function () use ($rebuild, $files): ?array {
-                $current = SitemapRebuild::lockCurrent($this->database->connection());
+            $connection = $this->database->connection();
+
+            return $connection->transaction(function () use ($connection, $rebuild, $entryKeys, $options, $changedResults, $files): ?array {
+                $current = SitemapRebuild::lockCurrent($connection);
 
                 if ($current->requested_version !== $rebuild->requested_version) {
+                    $this->snapshots->discardCandidateResults($connection, $rebuild->requested_version);
+
                     return null;
                 }
 
+                $this->snapshots->commitBuild(
+                    $connection,
+                    $entryKeys,
+                    $options,
+                    $rebuild->full_version,
+                    $changedResults,
+                );
                 $this->cache->publish($files);
                 $current->complete();
+                $this->snapshots->discardCandidateResults($connection, $rebuild->requested_version);
 
                 return $files;
             });
@@ -136,17 +148,31 @@ class SitemapGenerator
      * Render entries whose modification page changed since their stored result, or every entry when $renderAll.
      *
      * @param  array<string, SitemapEntry>  $entries
+     * @param  list<EntryResultRow>  $candidateResults
      * @return list<EntryResultRow>
      */
-    private function renderOutdatedEntries(array $entries, bool $renderAll): array
+    private function renderOutdatedEntries(array $entries, bool $renderAll, array $candidateResults): array
     {
         $currentVersions = $this->sourceVersions($entries);
         $storedVersions = $renderAll ? [] : SitemapEntryResult::sourceVersionsFor(array_keys($entries));
+        $candidateResultsByKey = [];
+
+        foreach ($candidateResults as $candidate) {
+            $candidateResultsByKey[$candidate['entry_key']] = $candidate;
+        }
+
         $results = [];
         $deployment = null;
 
         foreach ($entries as $entryKey => $entry) {
             $version = $currentVersions[$entryKey];
+            $candidate = $candidateResultsByKey[$entryKey] ?? null;
+
+            if ($candidate !== null && $candidate['source_version'] === $version) {
+                $results[] = $candidate;
+
+                continue;
+            }
 
             if (($storedVersions[$entryKey] ?? null) === $version) {
                 continue;

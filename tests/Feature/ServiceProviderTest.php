@@ -27,7 +27,13 @@ it('creates the sitemap tables on migrate and removes them on rollback', functio
         '--path' => __DIR__.'/../../database/migrations',
         '--realpath' => true,
     ];
-    $tables = ['sitemap_page_modifications', 'sitemap_rebuilds', 'sitemap_entry_results', 'sitemap_snapshots'];
+    $tables = [
+        'sitemap_page_modifications',
+        'sitemap_rebuilds',
+        'sitemap_entry_results',
+        'sitemap_entry_result_candidates',
+        'sitemap_snapshots',
+    ];
 
     $this->artisan('migrate', $options)->assertSuccessful();
 

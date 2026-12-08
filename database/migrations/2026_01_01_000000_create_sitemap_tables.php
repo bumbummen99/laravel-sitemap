@@ -30,6 +30,16 @@ return new class extends Migration
             $table->longText('url_data');
         });
 
+        Schema::create('sitemap_entry_result_candidates', function (Blueprint $table): void {
+            $table->unsignedBigInteger('requested_version');
+            $table->unsignedBigInteger('full_version');
+            $table->string('entry_key', 64);
+            $table->unsignedBigInteger('source_version');
+            $table->string('last_modified_at', 40);
+            $table->longText('url_data');
+            $table->primary(['requested_version', 'entry_key']);
+        });
+
         Schema::create('sitemap_snapshots', function (Blueprint $table): void {
             $table->unsignedTinyInteger('id')->primary();
             $table->longText('entry_keys');
@@ -41,6 +51,7 @@ return new class extends Migration
     public function down(): void
     {
         Schema::dropIfExists('sitemap_snapshots');
+        Schema::dropIfExists('sitemap_entry_result_candidates');
         Schema::dropIfExists('sitemap_entry_results');
         Schema::dropIfExists('sitemap_rebuilds');
         Schema::dropIfExists('sitemap_page_modifications');

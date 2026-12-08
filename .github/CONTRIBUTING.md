@@ -51,15 +51,17 @@ composer lint
    using Spatie's tag view and returns an immutable `RenderedEntry`. The
    `SitemapEntryResult` and `SitemapSnapshot` models own how fragments and the
    manifest are encoded and parsed.
-3. **Commit the snapshot.** `SitemapSnapshotStore` saves changed URL fragments
-   and a manifest containing entry order, render options, and the full-rebuild
-   revision. The store assembles the XML before committing, so a rendering
-   failure leaves the previous snapshot intact.
-   The job then caches the XML and marks the request complete only if it is
-   still current. A newer change recorded during rendering prevents the stale
-   build from committing or publishing; the previous publication remains
-   available while the newer request stays pending. If the cache write fails,
-   a retry can reuse the committed fragments.
+3. **Commit and publish the snapshot.** The generator assembles the XML before
+   starting the publication transaction, so a rendering failure leaves the
+   previous snapshot intact. Under the rebuild-state lock,
+   `SitemapSnapshotStore` saves changed URL fragments and a manifest containing
+   entry order, render options, and the full-rebuild revision. The same
+   transaction publishes the XML to cache and marks the request complete. A
+   newer request recorded during rendering prevents the stale build from
+   committing or publishing; the previous publication remains available while
+   the newer request stays pending. Candidate fragments are staged separately,
+   so a cache write failure rolls back publication without losing the rendered
+   work; a retry can reuse those fragments.
 4. **Serve the publication.** Warm reads need no database connection. On a cache
    miss, `SitemapSnapshotCache` rechecks the cache before asking the snapshot
    store to restore the XML without querying application models. It can serve

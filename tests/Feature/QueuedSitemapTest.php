@@ -9,6 +9,7 @@ use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
@@ -24,6 +25,7 @@ use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
+use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 use SkyRaptor\LaravelSitemap\Support\PageCache;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\CallbackSitemapEntry;
@@ -1019,6 +1021,49 @@ it('does not let a build with an expired lock overwrite a newer publication', fu
         ->toContain('https://example.test/current')
         ->not->toContain('https://example.test/previous')
         ->and(SitemapRebuild::hasPendingRequest())->toBeFalse();
+});
+
+it('publishes the snapshot before a later change can supersede it', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $url = 'https://example.test/previous';
+    $entry = new CallbackSitemapEntry(function () use (&$url): string {
+        return $url;
+    });
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+
+    $generator = app(SitemapGenerator::class);
+    $generator->generate();
+    $url = 'https://example.test/current';
+    SitemapChanges::record(['callback']);
+
+    $snapshotWasWritten = false;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$snapshotWasWritten): void {
+        $sql = strtolower(ltrim($query->sql));
+
+        if (str_starts_with($sql, 'insert') && str_contains($sql, 'sitemap_snapshots')) {
+            $snapshotWasWritten = true;
+        }
+    });
+    Event::listen(TransactionCommitted::class, function () use (&$snapshotWasWritten): void {
+        if (! $snapshotWasWritten) {
+            return;
+        }
+
+        $snapshotWasWritten = false;
+        SitemapChanges::record(['callback']);
+    });
+
+    $files = $generator->generate();
+
+    expect($files['sitemap.xml'])
+        ->toContain('https://example.test/current')
+        ->and(SitemapRebuild::hasPendingRequest())->toBeTrue();
+
+    Cache::store('sitemap')->forget(SitemapSnapshotCache::CACHE_KEY);
+
+    expect(app(SitemapSnapshotCache::class)->restore()['sitemap.xml'])
+        ->toContain('https://example.test/current');
 });
 
 it('uses a custom model query on cold start and allows deployment opt-in', function (): void {
