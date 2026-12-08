@@ -38,9 +38,9 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
         $store->lock('sitemap:generate', 120)->block(1, function () use ($cache): void {
             $version = SitemapRebuild::query()->useWritePdo()->whereKey(1)->value('requested_version') ?? 0;
-            $sitemap = app(SitemapRenderer::class)->render();
+            $sitemaps = app(SitemapRenderer::class)->render();
 
-            if (! $cache->forever(self::CACHE_KEY, $sitemap)) {
+            if (! $cache->forever(self::CACHE_KEY, $sitemaps)) {
                 throw new RuntimeException('Failed to cache the sitemap.');
             }
 

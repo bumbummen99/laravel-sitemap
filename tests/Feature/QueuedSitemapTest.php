@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -13,9 +14,12 @@ use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Observers\SitemapObserver;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
+use SkyRaptor\LaravelSitemap\Services\SitemapRenderer;
 use SkyRaptor\LaravelSitemap\Support\PageCache;
+use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapPostsEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
+use Spatie\Sitemap\Tags\Url;
 
 beforeEach(function (): void {
     config([
@@ -27,6 +31,7 @@ beforeEach(function (): void {
     (require __DIR__.'/../../database/migrations/2026_01_01_000000_create_sitemap_tables.php')->up();
     Schema::create('sitemap_test_models', function (Blueprint $table): void {
         $table->id();
+        $table->boolean('published')->default(true);
         $table->timestamps();
     });
 });
@@ -50,8 +55,114 @@ it('records changes transactionally and generates the pending sitemap', function
     Queue::assertPushed(GenerateSitemap::class);
     $this->assertDatabaseHas('sitemap_page_modifications', ['page' => 'test', 'last_modified_at' => '2026-01-02 10:00:00']);
     (new GenerateSitemap)->handle();
-    expect(Cache::store('array')->get('sitemap.xml'))->toContain('https://example.test/test', '2026-01-02T10:00:00');
+    /** @var array<string, string> $sitemaps */
+    $sitemaps = Cache::store('array')->get(GenerateSitemap::CACHE_KEY);
+    expect($sitemaps['sitemap.xml'])->toContain('https://example.test/test', '2026-01-02T10:00:00');
     $this->assertDatabaseHas('sitemap_rebuilds', ['id' => 1, 'requested_version' => 1, 'completed_version' => 1]);
+});
+
+it('renders each matching model as an individual sitemap URL', function (): void {
+    config([
+        'laravel-sitemap.entries' => [SitemapPostsEntry::class],
+        'laravel-sitemap.stylesheet_url' => 'https://example.test/sitemap.xsl',
+    ]);
+    $this->travelTo(Carbon::parse('2026-01-05 00:00:00 UTC'));
+
+    DB::table('sitemap_test_models')->insert([
+        ['published' => true, 'created_at' => '2026-01-01 00:00:00', 'updated_at' => '2026-01-02 00:00:00'],
+        ['published' => true, 'created_at' => '2026-01-01 00:00:00', 'updated_at' => '2026-01-03 00:00:00'],
+        ['published' => false, 'created_at' => '2026-01-01 00:00:00', 'updated_at' => '2026-01-04 00:00:00'],
+        ['published' => true, 'created_at' => '2026-01-01 00:00:00', 'updated_at' => null],
+    ]);
+
+    (new GenerateSitemap)->handle();
+
+    /** @var array<string, string> $sitemaps */
+    $sitemaps = Cache::store('array')->get(GenerateSitemap::CACHE_KEY);
+
+    expect($sitemaps['sitemap.xml'])
+        ->toContain('https://example.test/blog/1', 'https://example.test/blog/2')
+        ->toContain('2026-01-02T00:00:00', '2026-01-03T00:00:00')
+        ->toContain('https://example.test/blog/4', '2026-01-05T00:00:00')
+        ->toContain('sitemap.xsl', 'fr.example.test/blog/1', 'images/1.jpg', 'videos/1.jpg');
+    expect($sitemaps['sitemap.xml'])->toContain('<video:video>');
+    expect($sitemaps['sitemap.xml'])->not->toContain('https://example.test/blog/3');
+});
+
+it('allows entries to add Spatie URL tags', function (): void {
+    $entry = new class extends SitemapTestEntry
+    {
+        protected function customizeUrl(Url $url, ?Model $model): Url
+        {
+            return $url->addImage('https://example.test/images/static.jpg');
+        }
+    };
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+
+    (new GenerateSitemap)->handle();
+
+    /** @var array<string, string> $sitemaps */
+    $sitemaps = Cache::store('array')->get(GenerateSitemap::CACHE_KEY);
+    expect($sitemaps['sitemap.xml'])->toContain('images/static.jpg');
+});
+
+it('allows dynamic entries to map models without Sitemapable', function (): void {
+    $entry = new class extends SitemapPostsEntry
+    {
+        protected function getUrlForModel(Model $model): string
+        {
+            return 'https://example.test/custom/'.(string) $model->getKey();
+        }
+    };
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+    SitemapTestModel::query()->create();
+
+    (new GenerateSitemap)->handle();
+
+    /** @var array<string, string> $sitemaps */
+    $sitemaps = Cache::store('array')->get(GenerateSitemap::CACHE_KEY);
+    expect($sitemaps['sitemap.xml'])->toContain('https://example.test/custom/1');
+});
+
+it('splits large sitemaps into cached files served through the sitemap routes', function (): void {
+    config([
+        'laravel-sitemap.entries' => [SitemapPostsEntry::class],
+        'laravel-sitemap.max_tags_per_sitemap' => 2,
+        'laravel-sitemap.stylesheet_url' => 'https://example.test/sitemap.xsl',
+    ]);
+    Queue::fake([GenerateSitemap::class]);
+
+    DB::table('sitemap_test_models')->insert([
+        ['published' => true, 'created_at' => '2026-01-01 00:00:00', 'updated_at' => '2026-01-02 00:00:00'],
+        ['published' => true, 'created_at' => '2026-01-01 00:00:00', 'updated_at' => '2026-01-03 00:00:00'],
+        ['published' => true, 'created_at' => '2026-01-01 00:00:00', 'updated_at' => '2026-01-04 00:00:00'],
+        ['published' => true, 'created_at' => '2026-01-01 00:00:00', 'updated_at' => '2026-01-05 00:00:00'],
+    ]);
+
+    (new GenerateSitemap)->handle();
+
+    $this->get('/sitemap.xml')->assertOk()->assertSee('sitemap_0.xml', false)
+        ->assertSee('sitemap_1.xml', false);
+    $this->get('/sitemap.xml')->assertSee('sitemap.xsl', false);
+    $this->get('/sitemap_0.xml')->assertOk()->assertSee('sitemap.xsl', false)
+        ->assertSee('https://example.test/blog/1', false)->assertSee('https://example.test/blog/2', false);
+    $this->get('/sitemap_1.xml')->assertOk()->assertSee('https://example.test/blog/3', false)
+        ->assertSee('https://example.test/blog/4', false);
+    $this->get('/sitemap_2.xml')->assertNotFound();
+
+    $this->travelTo(Carbon::parse('2026-01-06 00:00:00 UTC'));
+    DB::table('sitemap_test_models')->where('id', 3)->update(['published' => false]);
+    SitemapChanges::record(['posts']);
+    (new GenerateSitemap)->handle();
+    $this->get('/sitemap.xml')->assertSee('2026-01-06T00:00:00', false);
+    $this->get('/sitemap_1.xml')->assertOk()->assertSee('https://example.test/blog/4', false);
+});
+
+it('rejects a sitemap size limit outside the protocol maximum', function (): void {
+    config(['laravel-sitemap.max_tags_per_sitemap' => 50001]);
+
+    expect(fn () => app(SitemapRenderer::class)->render())
+        ->toThrow(LogicException::class, 'between 1 and 50000');
 });
 
 it('does not record or dispatch a rolled back change', function (): void {

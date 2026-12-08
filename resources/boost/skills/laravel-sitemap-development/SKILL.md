@@ -25,8 +25,10 @@ Use this skill when a Laravel application needs to integrate the Laravel Sitemap
 ### 2. Configure entries and tracking
 
 - Publish `laravel-sitemap-config` and `laravel-sitemap-migrations`; run migrations.
-- Register explicit `SkyRaptor\LaravelSitemap\Entries\SitemapEntry` classes in `laravel-sitemap.entries`. Define `getUrl()`, `MODIFICATION_PAGE`, and tracked models; add `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges` to those models.
-- Override `trackedModelQueries()` only for constrained cold-start queries and `shouldTrackModelChange()` for conditional model events.
+- Register `SkyRaptor\LaravelSitemap\Entries\SitemapEntry` classes for fixed URLs, or `SkyRaptor\LaravelSitemap\Entries\EloquentSitemapEntry` classes for one URL per model, in `laravel-sitemap.entries`.
+- For dynamic entries, implement `query(): Builder`; it is read in chunks of 1,000. Each URL uses that model's `updated_at` as `lastmod`, falling back to deployment time. Models implementing Spatie's `Sitemapable` are mapped automatically; otherwise implement `getUrlForModel(Model $model)`.
+- Use Spatie `Url` tags from `Sitemapable::toSitemapTag()` or override `customizeUrl(Url $url, ?Model $model)` to add image, video, news, or alternate-language tags. Set `stylesheet_url` for XML styling. `max_tags_per_sitemap` defaults to 50,000; larger sitemaps are served through `/sitemap.xml` as an index and numbered `/sitemap_N.xml` children. Child index `lastmod` reflects recorded page modifications; individual URL `lastmod` remains per-model.
+- Set `MODIFICATION_PAGE` and `TRACKED_MODELS` on entries that should rebuild when models change; add `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges` to those models. Override `trackedModelQueries()` for constrained cold-start dates on fixed URLs and `shouldTrackModelChange()` for conditional model events.
 - For Spatie Settings, explicitly enable `settings_integration`, declare tracked settings, and use `SkyRaptor\LaravelSitemap\Contracts\TrackedSettings` and `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapSettings`.
 - For application-specific media events, override `usesMedia()` and call `app(SkyRaptor\LaravelSitemap\Services\LaravelSitemap::class)->mediaChanged($id)` after the media change.
 
@@ -46,6 +48,7 @@ Read before executing:
 ## Examples
 
 - Call `SkyRaptor\LaravelSitemap\Services\SitemapChanges::record(['blog'])` inside a database transaction for a bulk change that bypasses model events.
+- Use an `EloquentSitemapEntry` for per-record URLs such as published blog posts; keep its query filtered to records that should appear in the sitemap.
 
 ## Anti-patterns
 

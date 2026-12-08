@@ -85,11 +85,49 @@ List entry classes in `config/laravel-sitemap.php`:
 ```php
 'entries' => [BlogEntry::class],
 'cache_store' => 'redis',
+'stylesheet_url' => 'https://example.test/sitemap.xsl',
+'max_tags_per_sitemap' => 50000,
 ```
 
 Each tracked Eloquent model must use `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges`. The package registers observers for configured models. The trait wraps individual saves and deletes in a transaction so the page timestamp and rebuild request commit with the change. Use `shouldTrackModelChange()` when only some changes affect a page; it receives `saved` or `deleted`. For a model without a custom query, cold-start timestamps use its latest `updated_at` automatically.
 
-Pages with a `MODIFICATION_PAGE` use their recorded modification time as `lastmod`. Until one exists, the newest tracked model update or deployment timestamp is used. Set `public const bool UPDATED_ON_DEPLOYMENT = true;` on an entry to include later deployments. An entry without a modification page uses the deployment timestamp and must not track models or settings.
+For individual URLs per model, use `EloquentSitemapEntry` and return a filtered Eloquent query. The query is iterated in chunks of 1,000 records, and each URL uses that model's `updated_at` as `lastmod` (or the deployment timestamp if it is missing). If the model implements Spatie's `Sitemapable`, its `toSitemapTag()` is used automatically, including any extra tags on its `Url`:
+
+```php
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use Spatie\Sitemap\Contracts\Sitemapable;
+use Spatie\Sitemap\Tags\Url;
+use SkyRaptor\LaravelSitemap\Entries\EloquentSitemapEntry;
+
+class Post extends Model implements Sitemapable
+{
+    public function toSitemapTag(): Url|string|array
+    {
+        return Url::create(route('posts.show', $this))
+            ->addImage(asset('images/'.$this->image_path));
+    }
+}
+
+class PublishedPostsEntry extends EloquentSitemapEntry
+{
+    public const ?string MODIFICATION_PAGE = 'blog';
+
+    public const array TRACKED_MODELS = [Post::class];
+
+    /** @return Builder<Post> */
+    protected function query(): Builder
+    {
+        return Post::query()->where('published', true);
+    }
+}
+```
+
+`Sitemapable::toSitemapTag()` may return a URL string, a Spatie `Url`, or an array of either. Use the `Url` methods to add image, video, news, or alternate-language tags. Models that do not implement `Sitemapable` can instead be mapped by overriding `getUrlForModel(Model $model)` on the entry. All entries can override `customizeUrl(Url $url, ?Model $model)` to add tags; `$model` is `null` for fixed URLs.
+
+The optional `stylesheet_url` is applied to sitemap XML and sitemap indexes. `max_tags_per_sitemap` defaults to 50,000 and accepts values from 1 through 50,000. When a sitemap exceeds that limit, `/sitemap.xml` serves an index and numbered children such as `/sitemap_0.xml`; otherwise it serves a regular URL set. Index `lastmod` values use the page modification timestamp for the entries represented in each child sitemap, so removals and unpublishing are reflected without changing the individual URLs' `lastmod`.
+
+`MODIFICATION_PAGE` still identifies which page changes should trigger a sitemap rebuild; it does not replace each dynamic URL's per-model `lastmod`. For static entries, pages with a `MODIFICATION_PAGE` use their recorded modification time as `lastmod`. Until one exists, the newest tracked model update or deployment timestamp is used. Set `public const bool UPDATED_ON_DEPLOYMENT = true;` on an entry to include later deployments. An entry without a modification page uses the deployment timestamp and must not track models or settings.
 
 The package serves `/sitemap.xml` from the last successful build. If the cache is missing, it queues a build and returns HTTP 503 with `Retry-After`. Remove any competing route or legacy `public/sitemap.xml`.
 

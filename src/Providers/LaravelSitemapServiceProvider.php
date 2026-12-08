@@ -11,7 +11,7 @@ use SkyRaptor\LaravelSitemap\Console\Commands\GenerateSitemapCommand;
 use SkyRaptor\LaravelSitemap\Console\Commands\RecoverSitemapCommand;
 use SkyRaptor\LaravelSitemap\Console\Commands\SetDeploymentTimestampCommand;
 use SkyRaptor\LaravelSitemap\Contracts\TrackedSettings;
-use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
+use SkyRaptor\LaravelSitemap\Entries\SitemapEntrySource;
 use SkyRaptor\LaravelSitemap\Listeners\SettingsEventSubscriber;
 use SkyRaptor\LaravelSitemap\Listeners\SettingsSavedListener;
 use SkyRaptor\LaravelSitemap\Observers\SitemapObserver;
@@ -98,7 +98,7 @@ class LaravelSitemapServiceProvider extends ServiceProvider
         }
     }
 
-    private function validateTrackedSettings(SitemapEntry $entry): void
+    private function validateTrackedSettings(SitemapEntrySource $entry): void
     {
         $integrationEnabled = config('laravel-sitemap.settings_integration');
 

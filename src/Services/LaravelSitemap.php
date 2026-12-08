@@ -6,11 +6,11 @@ namespace SkyRaptor\LaravelSitemap\Services;
 
 use Illuminate\Database\Eloquent\Model;
 use LogicException;
-use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
+use SkyRaptor\LaravelSitemap\Entries\SitemapEntrySource;
 
 class LaravelSitemap
 {
-    /** @return list<SitemapEntry> */
+    /** @return list<SitemapEntrySource> */
     public function entries(): array
     {
         $entries = config('laravel-sitemap.entries', []);
@@ -19,10 +19,10 @@ class LaravelSitemap
             throw new LogicException('Configure at least one sitemap entry.');
         }
 
-        return array_values(array_map(function (string $entry): SitemapEntry {
+        return array_values(array_map(function (string $entry): SitemapEntrySource {
             $instance = app($entry);
 
-            if (! $instance instanceof SitemapEntry) {
+            if (! $instance instanceof SitemapEntrySource) {
                 throw new LogicException("Invalid sitemap entry: {$entry}.");
             }
 
