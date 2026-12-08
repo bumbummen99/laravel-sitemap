@@ -26,7 +26,6 @@ return new class extends Migration
             $table->unsignedTinyInteger('id')->primary();
             $table->longText('entry_keys');
             $table->longText('render_options');
-            $table->unsignedBigInteger('full_version')->default(0);
         });
     }
 

@@ -47,7 +47,6 @@ class SitemapRenderer
         }
 
         return [
-            'entry_key' => self::entryKey($entry),
             'last_modified_at' => $lastModifiedAt,
             'url_data' => json_encode($fragments, JSON_THROW_ON_ERROR),
         ];
@@ -56,7 +55,7 @@ class SitemapRenderer
     /**
      * Assemble XML files in entry order, keeping the first occurrence of each URL.
      *
-     * @param  list<RenderedEntry>  $results
+     * @param  array<string, RenderedEntry>  $results
      * @return array<string, string>
      */
     public function assemble(array $results, SitemapRenderOptions $options): array
@@ -105,13 +104,8 @@ class SitemapRenderer
         return $sitemaps;
     }
 
-    public static function entryKey(SitemapEntry $entry): string
-    {
-        return hash('sha256', $entry::class);
-    }
-
     /**
-     * @param  list<RenderedEntry>  $results
+     * @param  array<string, RenderedEntry>  $results
      * @return array{
      *     fragments: list<array{xml: string, entryModifiedAt: CarbonImmutable}>,
      *     unrepresentedEntryModifiedAt: CarbonImmutable|null
@@ -123,19 +117,19 @@ class SitemapRenderer
         $seenUrls = [];
         $unrepresentedEntryModifiedAt = null;
 
-        foreach ($results as $result) {
+        foreach ($results as $entryKey => $result) {
             $entryModifiedAt = CarbonImmutable::createFromFormat(DATE_ATOM, $result['last_modified_at'])
-                ?? throw new RuntimeException("Invalid stored modification date for {$result['entry_key']}.");
+                ?? throw new RuntimeException("Invalid stored modification date for {$entryKey}.");
             $storedUrls = json_decode($result['url_data'], true, flags: JSON_THROW_ON_ERROR);
             $entryHasUniqueUrl = false;
 
             if (! is_array($storedUrls)) {
-                throw new RuntimeException("Invalid stored sitemap result for {$result['entry_key']}.");
+                throw new RuntimeException("Invalid stored sitemap result for {$entryKey}.");
             }
 
             foreach ($storedUrls as $item) {
                 if (! is_array($item) || ! is_string($item['url'] ?? null) || ! is_string($item['xml'] ?? null)) {
-                    throw new RuntimeException("Invalid stored URL data for {$result['entry_key']}.");
+                    throw new RuntimeException("Invalid stored URL data for {$entryKey}.");
                 }
 
                 if (isset($seenUrls[$item['url']])) {

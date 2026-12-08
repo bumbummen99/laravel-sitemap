@@ -21,10 +21,7 @@ class SitemapSnapshotCache
 
     private ?Repository $repository = null;
 
-    public function __construct(
-        private readonly SitemapSnapshotStore $snapshots,
-        private readonly SitemapRenderer $renderer,
-    ) {}
+    public function __construct(private readonly SitemapSnapshotStore $snapshots) {}
 
     /** @return array<string, string>|null XML files keyed by filename, or a cache miss. */
     public function cached(): ?array
@@ -80,7 +77,7 @@ class SitemapSnapshotCache
                 return $cachedSitemaps;
             }
 
-            $sitemaps = $this->renderPublishedSnapshot();
+            $sitemaps = $this->snapshots->restorePublishedFiles();
 
             // With an active build, serve the snapshot without replacing the cache.
             if ($canPublish && $sitemaps !== null) {
@@ -109,16 +106,6 @@ class SitemapSnapshotCache
         }
 
         return true;
-    }
-
-    /** @return array<string, string>|null */
-    private function renderPublishedSnapshot(): ?array
-    {
-        $snapshot = $this->snapshots->loadPublished();
-
-        return $snapshot === null
-            ? null
-            : $this->renderer->assemble($snapshot['results'], $snapshot['options']);
     }
 
     private function cache(): Repository

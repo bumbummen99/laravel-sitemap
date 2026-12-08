@@ -44,15 +44,18 @@ composer lint
    compares each entry's stored revisions with the current ones. It passes one
    immutable deployment timestamp to the entries it renders. `SitemapRenderer`
    renders each yielded URL once using Spatie's tag view.
-3. **Commit the snapshot.** `SitemapSnapshotStore` keeps URL fragments in entry
-   order with the layout options. Assembly uses those fragments, not application
-   models, and must succeed before the transaction commits. The job then writes
-   the XML to the cache and marks the request complete only if it is still
-   current. If the cache write fails, a retry can reuse the committed fragments.
+3. **Commit the snapshot.** `SitemapSnapshotStore` saves changed URL fragments
+   and a manifest containing only entry order and render options. Revisions
+   belong to individual entry results. The store assembles the XML before
+   committing, so a rendering failure leaves the previous snapshot intact.
+   The job then caches the XML and marks the request complete only if it is
+   still current. If the cache write fails, a retry can reuse the committed
+   fragments.
 4. **Serve the publication.** Warm reads need no database connection. On a cache
-   miss, `SitemapSnapshotCache` rechecks the cache before loading the stored
-   snapshot. It can serve the committed XML during a build but only warms the
-   cache if it holds the generation lock.
+   miss, `SitemapSnapshotCache` rechecks the cache before asking the snapshot
+   store to restore the XML without querying application models. It can serve
+   the committed XML during a build but only warms the cache if it holds the
+   generation lock.
 
 The build only needs the `SitemapEntry` contract. Sources that also track
 model, settings, or media changes implement `TrackedSitemapEntry`; the

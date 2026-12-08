@@ -51,9 +51,7 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
             $sitemaps = $snapshotStore->commitBuild(
                 array_keys($entriesByKey),
                 $renderOptions,
-                $fullVersion,
                 $updatedResults,
-                fn (array $results): array => $renderer->assemble($results, $renderOptions),
             );
 
             $snapshotCache->publish($sitemaps);
@@ -70,7 +68,7 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
         $keyedEntries = [];
 
         foreach ($entries as $entry) {
-            $keyedEntries[SitemapRenderer::entryKey($entry)] ??= $entry;
+            $keyedEntries[hash('sha256', $entry::class)] ??= $entry;
         }
 
         return $keyedEntries;
@@ -108,6 +106,7 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
             $deployment ??= DeploymentTimestamp::get();
 
             $updatedResults[] = [
+                'entry_key' => $entryKey,
                 ...$renderer->renderEntry($entry, $deployment),
                 'source_version' => $sourceVersion,
                 'full_version' => $fullVersion,

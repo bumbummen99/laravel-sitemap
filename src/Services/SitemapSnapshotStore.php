@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Services;
 
-use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
 use RuntimeException;
@@ -21,10 +20,23 @@ class SitemapSnapshotStore
 
     private const int RESULT_DELETE_BATCH_SIZE = 500;
 
-    public function __construct(private readonly DatabaseManager $database) {}
+    public function __construct(
+        private readonly DatabaseManager $database,
+        private readonly SitemapRenderer $renderer,
+    ) {}
 
-    /** @return array{results: list<RenderedEntry>, options: SitemapRenderOptions}|null */
-    public function loadPublished(): ?array
+    /** @return array<string, string>|null XML files keyed by filename, or null before the first build. */
+    public function restorePublishedFiles(): ?array
+    {
+        $snapshot = $this->loadPublished();
+
+        return $snapshot === null
+            ? null
+            : $this->renderer->assemble($snapshot['results'], $snapshot['options']);
+    }
+
+    /** @return array{results: array<string, RenderedEntry>, options: SitemapRenderOptions}|null */
+    private function loadPublished(): ?array
     {
         $connection = $this->database->connection();
 
@@ -60,21 +72,18 @@ class SitemapSnapshotStore
      *
      * @param  list<string>  $entryKeys
      * @param  list<VersionedEntry>  $updatedResults
-     * @param  Closure(list<RenderedEntry>): array<string, string>  $assemble
-     * @return array<string, string>
+     * @return array<string, string> XML files keyed by filename.
      */
     public function commitBuild(
         array $entryKeys,
         SitemapRenderOptions $options,
-        int $fullVersion,
         array $updatedResults,
-        Closure $assemble,
     ): array {
         $entryManifest = json_encode($entryKeys, JSON_THROW_ON_ERROR);
         $renderOptions = json_encode($options->toSnapshot(), JSON_THROW_ON_ERROR);
         $connection = $this->database->connection();
 
-        return $connection->transaction(function () use ($connection, $entryKeys, $entryManifest, $renderOptions, $fullVersion, $updatedResults, $assemble): array {
+        return $connection->transaction(function () use ($connection, $entryKeys, $entryManifest, $renderOptions, $options, $updatedResults): array {
             $snapshot = $this->lockPublished($connection);
 
             foreach (array_chunk($updatedResults, self::RESULT_WRITE_BATCH_SIZE) as $batch) {
@@ -85,9 +94,7 @@ class SitemapSnapshotStore
                 );
             }
 
-            $manifestChanged = $snapshot === null
-                || $snapshot->entry_keys !== $entryManifest
-                || (int) $snapshot->full_version !== $fullVersion;
+            $manifestChanged = $snapshot === null || $snapshot->entry_keys !== $entryManifest;
 
             if ($manifestChanged) {
                 $this->pruneObsoleteResults($connection, $entryKeys);
@@ -99,15 +106,16 @@ class SitemapSnapshotStore
                         'id' => 1,
                         'entry_keys' => $entryManifest,
                         'render_options' => $renderOptions,
-                        'full_version' => $fullVersion,
                     ]],
                     ['id'],
-                    ['entry_keys', 'render_options', 'full_version'],
+                    ['entry_keys', 'render_options'],
                 );
             }
 
-            // A committed snapshot may still need to be republished to the runtime cache.
-            return $assemble(SitemapEntryResult::loadInManifestOrder($entryKeys, $connection->getNameWithReadWriteType()));
+            return $this->renderer->assemble(
+                SitemapEntryResult::loadInManifestOrder($entryKeys, $connection->getNameWithReadWriteType()),
+                $options,
+            );
         });
     }
 

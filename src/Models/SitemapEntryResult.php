@@ -14,7 +14,7 @@ use RuntimeException;
  * @property string|null $last_modified_at
  * @property string $url_data
  *
- * @phpstan-type RenderedEntry array{entry_key: string, last_modified_at: string, url_data: string}
+ * @phpstan-type RenderedEntry array{last_modified_at: string, url_data: string}
  * @phpstan-type VersionedEntry array{entry_key: string, last_modified_at: string, url_data: string, source_version: int, full_version: int}
  */
 class SitemapEntryResult extends Model
@@ -53,7 +53,7 @@ class SitemapEntryResult extends Model
      * Load results in manifest order, which also decides which duplicate URL wins.
      *
      * @param  list<string>  $entryKeys
-     * @return list<RenderedEntry>
+     * @return array<string, RenderedEntry>
      */
     public static function loadInManifestOrder(array $entryKeys, ?string $connection = null): array
     {
@@ -64,8 +64,7 @@ class SitemapEntryResult extends Model
             $result = $resultsByKey[$entryKey] ?? throw new RuntimeException(
                 "Persisted sitemap snapshot references missing entry {$entryKey}.",
             );
-            $results[] = [
-                'entry_key' => $entryKey,
+            $results[$entryKey] = [
                 'last_modified_at' => $result->last_modified_at ?? throw new RuntimeException(
                     "Persisted sitemap entry {$entryKey} is missing its modification date.",
                 ),
