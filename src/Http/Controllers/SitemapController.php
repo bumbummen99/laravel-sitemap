@@ -11,7 +11,7 @@ use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 
 class SitemapController
 {
-    public function __construct(private SitemapSnapshotCache $snapshotCache) {}
+    public function __construct(private readonly SitemapSnapshotCache $snapshotCache) {}
 
     public function __invoke(): Response
     {
@@ -27,23 +27,17 @@ class SitemapController
     {
         $sitemaps = $this->snapshotCache->cached();
 
-        if (! is_array($sitemaps)) {
-            if ($path === 'sitemap.xml' && is_string($sitemaps)) {
-                return response($sitemaps, Response::HTTP_OK, ['Content-Type' => 'application/xml']);
-            }
-
+        if ($sitemaps === null) {
             $sitemaps = $this->snapshotCache->restore();
 
-            if ($sitemaps === null) {
-                GenerateSitemap::dispatch()->afterCommit();
-
-                return response('Sitemap is temporarily unavailable.', Response::HTTP_SERVICE_UNAVAILABLE)
-                    ->header('Retry-After', '60');
-            }
-
-            if (SitemapRebuild::hasPendingRequest()) {
+            if ($sitemaps === null || SitemapRebuild::hasPendingRequest()) {
                 GenerateSitemap::dispatch()->afterCommit();
             }
+        }
+
+        if ($sitemaps === null) {
+            return response('Sitemap is temporarily unavailable.', Response::HTTP_SERVICE_UNAVAILABLE)
+                ->header('Retry-After', '60');
         }
 
         if (! isset($sitemaps[$path])) {

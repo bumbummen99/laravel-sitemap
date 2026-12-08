@@ -14,9 +14,14 @@ use Spatie\LaravelSettings\Support\SettingsCacheFactory;
 
 class SettingsSavedListener
 {
+    public function __construct(
+        private readonly LaravelSitemap $sitemap,
+        private readonly SettingsCacheFactory $cacheFactory,
+    ) {}
+
     public function handle(SettingsSaved $event): void
     {
-        $pages = app(LaravelSitemap::class)->pagesForSettings($event->settings::class);
+        $pages = $this->sitemap->pagesForSettings($event->settings::class);
 
         if ($pages === []) {
             return;
@@ -32,7 +37,7 @@ class SettingsSavedListener
             return;
         }
 
-        $cache = app(SettingsCacheFactory::class)->build($event->settings::repository());
+        $cache = $this->cacheFactory->build($event->settings::repository());
 
         if (! $cache->isEnabled()) {
             return;

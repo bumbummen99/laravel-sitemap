@@ -55,9 +55,16 @@ use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
 
 class BlogEntry extends SitemapEntry
 {
-    public const ?string MODIFICATION_PAGE = 'blog';
+    public function modificationPage(): ?string
+    {
+        return 'blog';
+    }
 
-    public const array TRACKED_MODELS = [Post::class];
+    /** @return list<class-string<Post>> */
+    public function trackedModels(): array
+    {
+        return [Post::class];
+    }
 
     public function getUrl(): string
     {
@@ -96,12 +103,15 @@ For individual URLs per model, use `EloquentSitemapEntry` and return a filtered 
 ```php
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges;
+use SkyRaptor\LaravelSitemap\Entries\EloquentSitemapEntry;
 use Spatie\Sitemap\Contracts\Sitemapable;
 use Spatie\Sitemap\Tags\Url;
-use SkyRaptor\LaravelSitemap\Entries\EloquentSitemapEntry;
 
 class Post extends Model implements Sitemapable
 {
+    use TracksSitemapChanges;
+
     public function toSitemapTag(): Url|string|array
     {
         return Url::create(route('posts.show', $this))
@@ -111,9 +121,16 @@ class Post extends Model implements Sitemapable
 
 class PublishedPostsEntry extends EloquentSitemapEntry
 {
-    public const ?string MODIFICATION_PAGE = 'blog';
+    public function modificationPage(): ?string
+    {
+        return 'blog';
+    }
 
-    public const array TRACKED_MODELS = [Post::class];
+    /** @return list<class-string<Post>> */
+    public function trackedModels(): array
+    {
+        return [Post::class];
+    }
 
     /** @return Builder<Post> */
     protected function query(): Builder
@@ -123,13 +140,15 @@ class PublishedPostsEntry extends EloquentSitemapEntry
 }
 ```
 
-`Sitemapable::toSitemapTag()` may return a URL string, a Spatie `Url`, or an array of either. Use the `Url` methods to add image, video, news, or alternate-language tags. Models that do not implement `Sitemapable` can instead be mapped by overriding `getUrlForModel(Model $model)` on the entry. All entries can override `customizeUrl(Url $url, ?Model $model)` to add tags; `$model` is `null` for fixed URLs.
+`Sitemapable::toSitemapTag()` may return a URL string, a Spatie `Url`, or an array of either. Use the `Url` methods to add image, video, news, or alternate-language tags. Models that do not implement `Sitemapable` can instead be mapped by overriding `getUrlForModel(Model $model)` on the entry. Both built-in entry classes let you override `customizeUrl(Url $url, ?Model $model)` to add tags; `$model` is `null` for fixed URLs.
 
 The optional `stylesheet_url` is applied to sitemap XML and sitemap indexes. `max_tags_per_sitemap` defaults to 50,000 and accepts values from 1 through 50,000. When a sitemap exceeds that limit, `/sitemap.xml` serves an index and numbered children such as `/sitemap_0.xml`; otherwise it serves a regular URL set. Index `lastmod` values use the page modification timestamps for entries represented in each child sitemap. Timestamps from entries with no unique URLs are also included in child index dates because removals can shift chunk boundaries; individual URL `lastmod` values remain unchanged.
 
-`MODIFICATION_PAGE` still identifies which page changes should trigger a sitemap rebuild; it does not replace each dynamic URL's per-model `lastmod`. For static entries, pages with a `MODIFICATION_PAGE` use their recorded modification time as `lastmod`. Until one exists, the newest tracked model update or deployment timestamp is used. Set `public const bool UPDATED_ON_DEPLOYMENT = true;` on an entry to include later deployments. An entry without a modification page uses the deployment timestamp and must not track models or settings.
+`modificationPage()` identifies which recorded changes should refresh an entry. It does not replace a dynamic URL's per-model `lastmod`. Fixed URLs use the recorded page modification time, or fall back to the latest tracked model update or deployment timestamp. Override `updatedOnDeployment(): bool` to return `true` if later deployments should also count as modifications. Built-in entries without a modification page use the deployment timestamp and must not track models or settings.
 
-The package serves `/sitemap.xml` from the last successful build. Entry results and the published entry manifest are stored in the database, so a cold runtime cache can restore the previous XML without querying application models. Changes tracked to a `MODIFICATION_PAGE` recompute only entries tied to that page; the rendered sitemap is then assembled from the updated and persisted entry results. The first build and `sitemap:generate` recompute every configured entry. Persisted URL data requires database storage proportional to the sitemap output.
+If neither built-in base class fits, implement `SkyRaptor\LaravelSitemap\Contracts\SitemapEntry` directly. Laravel resolves the configured class from its container. Implement `urls()` to yield Spatie `Url` tags, `getLastModificationDate()` for the entry's index timestamp, and `modificationPage()` for its stable revision key (or `null` for no page-specific invalidation). Both URL and date methods receive the same immutable deployment timestamp. For model, settings, or media tracking, implement `Contracts\TrackedSitemapEntry`; `Concerns\TracksSitemapEntryChanges` provides the same defaults and date handling as the built-in entries.
+
+The package serves `/sitemap.xml` from the last successful build. Entry results and the published entry manifest are stored in the database, so a cold runtime cache can restore the previous XML without querying application models. Recorded page changes recompute only entries tied to that page. The first build and `sitemap:generate` recompute every configured entry. Run a full build after changing an entry's class, URL logic, or modification page. Persisted URL data requires database storage proportional to the sitemap output.
 
 If neither the runtime cache nor a persisted snapshot exists yet, the package queues the initial build and returns HTTP 503 with `Retry-After`. Remove any competing route or legacy `public/sitemap.xml`.
 
@@ -159,7 +178,11 @@ All web, worker and scheduler processes must share the configured sitemap cache 
 Install `spatie/laravel-settings` version 3.10.2 or newer in the 3.x series. Set `settings_integration` to `true` in the package configuration, then declare settings on the entry:
 
 ```php
-public const array TRACKED_SETTINGS = [SiteSettings::class];
+/** @return list<class-string<SiteSettings>> */
+public function trackedSettings(): array
+{
+    return [SiteSettings::class];
+}
 ```
 
 Each tracked settings class must implement `SkyRaptor\LaravelSitemap\Contracts\TrackedSettings` and use `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapSettings`. Tracked settings must use Spatie's database repository on Laravel's default database connection.
@@ -170,9 +193,11 @@ The optional integration replaces Spatie's settings cache factory and event subs
 
 For changes that cannot be observed through individual model saves or settings saves, call `SkyRaptor\LaravelSitemap\Services\SitemapChanges::record(['blog'])` inside the same database transaction as the change. Direct SQL, bulk Eloquent updates or deletes, and muted model events are not automatically tracked.
 
+An empty list records nothing. To explicitly rebuild every entry, use `SitemapChanges::requestFullRebuild()` or run `php artisan sitemap:generate`.
+
 For application page data cached with tags, `SkyRaptor\LaravelSitemap\Support\PageCache::remember($page, $key, $tags, $callback)` uses a per-page database revision and a one-day TTL. This prevents a delayed stale cache write from becoming the current page cache. It uses the default cache store, which must support tags. It bypasses the cache within database transactions.
 
-Media mapping is application-specific: override `usesMedia(int|string $id)` on entries and call `app(SkyRaptor\LaravelSitemap\Services\LaravelSitemap::class)->mediaChanged($id)` from the application's media event listeners. This is best-effort: file storage and the database cannot commit atomically, so a crash between a file write and its event can be missed. Recovery cannot detect changes that were never recorded.
+Media mapping is application-specific: override `usesMedia(int|string $id)` on entries with a modification page and call `SkyRaptor\LaravelSitemap\Facades\LaravelSitemap::mediaChanged($id)` from the application's media event listeners. This is best-effort: file storage and the database cannot commit atomically, so a crash between a file write and its event can be missed. Recovery cannot detect changes that were never recorded.
 
 On cold start, model timestamps cannot reconstruct earlier deletions or unpublishing. For manual database integrations, ensure the underlying data and sitemap records use the same default database connection.
 

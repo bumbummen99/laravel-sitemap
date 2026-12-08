@@ -9,9 +9,16 @@ use SkyRaptor\LaravelSitemap\Entries\EloquentSitemapEntry;
 
 class SitemapPostsEntry extends EloquentSitemapEntry
 {
-    public const ?string MODIFICATION_PAGE = 'posts';
+    public function modificationPage(): ?string
+    {
+        return 'posts';
+    }
 
-    public const array TRACKED_MODELS = [SitemapTestModel::class];
+    /** @return list<class-string<SitemapTestModel>> */
+    public function trackedModels(): array
+    {
+        return [SitemapTestModel::class];
+    }
 
     /** @return Builder<SitemapTestModel> */
     protected function query(): Builder

@@ -11,6 +11,8 @@ use Illuminate\Support\Carbon;
 /** @property Carbon|null $last_modified_at */
 class PageModification extends Model
 {
+    private const int VERSION_BATCH_SIZE = 500;
+
     protected $table = 'sitemap_page_modifications';
 
     protected $primaryKey = 'page';
@@ -22,6 +24,11 @@ class PageModification extends Model
     public $timestamps = false;
 
     protected $casts = ['last_modified_at' => 'datetime'];
+
+    public static function lastModifiedAtFor(string $page): ?Carbon
+    {
+        return self::query()->useWritePdo()->find($page)?->last_modified_at;
+    }
 
     public static function versionFor(string $page): int|string
     {
@@ -38,8 +45,10 @@ class PageModification extends Model
     {
         $versions = [];
 
-        foreach (self::query()->useWritePdo()->whereIn('page', $pages)->pluck('cache_version', 'page') as $page => $version) {
-            $versions[$page] = (int) $version;
+        foreach (array_chunk(array_unique($pages), self::VERSION_BATCH_SIZE) as $batch) {
+            foreach (self::query()->useWritePdo()->whereIn('page', $batch)->pluck('cache_version', 'page') as $page => $version) {
+                $versions[$page] = (int) $version;
+            }
         }
 
         return $versions;

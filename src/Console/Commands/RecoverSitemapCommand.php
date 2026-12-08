@@ -18,9 +18,9 @@ class RecoverSitemapCommand extends Command
     public function handle(SitemapSnapshotCache $snapshotCache): int
     {
         $pending = SitemapRebuild::hasPendingRequest();
-        $hasPublication = $snapshotCache->hasCached() || $snapshotCache->restore() !== null;
+        $publication = $snapshotCache->cached() ?? $snapshotCache->restore();
 
-        if ($pending || ! $hasPublication) {
+        if ($pending || $publication === null) {
             GenerateSitemap::dispatch();
         }
 

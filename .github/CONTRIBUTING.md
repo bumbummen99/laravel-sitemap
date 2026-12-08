@@ -36,20 +36,27 @@ composer lint
 
 ## Rebuild lifecycle
 
-- `SitemapChanges::record()` advances the affected page revisions and records a
-  rebuild request in the same database transaction. It dispatches only after commit.
-- `PageModification` owns page revision queries. `SitemapRebuild` owns request
-  revisions and decides whether work is pending or can be marked complete.
-- `GenerateSitemap` uses page revisions for incremental changes and the full
-  rebuild revision for explicit refreshes. Laravel injects its services when the
-  job runs, so they aren't part of the queued payload. `SitemapSnapshotStore`
-  uses the same database connection for its transaction, manifest, and results.
-  It commits changes only after XML assembly succeeds. The job then updates the
-  runtime cache and completes the request only if no newer request arrived.
-- On a cold cache, the HTTP route and recovery command use the published
-  manifest and its stored rendering options, not the current entry configuration.
-  `SitemapSnapshotCache` owns cached XML and the lock shared by generation and
-  restoration.
+1. **Record the change.** `SitemapChanges::record()` advances the affected page
+   revisions and records a pending rebuild in the same database transaction.
+   An empty page list does nothing; `requestFullRebuild()` advances the full
+   rebuild revision. The job is dispatched only after commit.
+2. **Render stale entries.** `GenerateSitemap` takes the generation lock and
+   compares each entry's stored revisions with the current ones. It passes one
+   immutable deployment timestamp to the entries it renders. `SitemapRenderer`
+   renders each yielded URL once using Spatie's tag view.
+3. **Commit the snapshot.** `SitemapSnapshotStore` keeps URL fragments in entry
+   order with the layout options. Assembly uses those fragments, not application
+   models, and must succeed before the transaction commits. The job then writes
+   the XML to the cache and marks the request complete only if it is still
+   current. If the cache write fails, a retry can reuse the committed fragments.
+4. **Serve the publication.** Warm reads need no database connection. On a cache
+   miss, `SitemapSnapshotCache` rechecks the cache before loading the stored
+   snapshot. It can serve the committed XML during a build but only warms the
+   cache if it holds the generation lock.
+
+The build only needs the `SitemapEntry` contract. Sources that also track
+model, settings, or media changes implement `TrackedSitemapEntry`; the
+`TracksSitemapEntryChanges` concern supplies the default tracking behavior.
 
 ## Tests
 
@@ -64,7 +71,7 @@ and type-coverage plugin 5.0.1 or newer, which includes the cache-locking fix.
 PHPStan and the test suite still run across the full compatibility matrix.
 The type-coverage threshold remains 100%.
 
-Test rendering rules directly with configured entries, without running the
+Test rendering rules directly with entry objects, without running the
 queue or loading sitemap tables. For lifecycle tests, assert publication through
 the HTTP routes and pending work through `sitemap:recover`. Use configured entry
 fixtures to simulate a source change while a build runs and Laravel cache events

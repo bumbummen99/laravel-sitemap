@@ -9,10 +9,13 @@ use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
 
 class CallbackSitemapEntry extends SitemapEntry
 {
-    public const ?string MODIFICATION_PAGE = 'callback';
-
     /** @param Closure(): string $url */
     public function __construct(private Closure $url) {}
+
+    public function modificationPage(): ?string
+    {
+        return 'callback';
+    }
 
     public function getUrl(): string
     {

@@ -127,11 +127,17 @@ class SettingsIntegrationTest extends TestCase
         Queue::fake([GenerateSitemap::class]);
         $firstPage = new class extends SettingsEntry
         {
-            public const ?string MODIFICATION_PAGE = 'a';
+            public function modificationPage(): ?string
+            {
+                return 'a';
+            }
         };
         $secondPage = new class extends SettingsEntry
         {
-            public const ?string MODIFICATION_PAGE = 'b';
+            public function modificationPage(): ?string
+            {
+                return 'b';
+            }
         };
         config(['laravel-sitemap.entries' => [$firstPage::class, $secondPage::class]]);
         SitemapChanges::record(['a', 'b']);
@@ -141,7 +147,10 @@ class SettingsIntegrationTest extends TestCase
 
         $combinedPage = new class extends SettingsEntry
         {
-            public const ?string MODIFICATION_PAGE = 'a:1|b';
+            public function modificationPage(): ?string
+            {
+                return 'a:1|b';
+            }
         };
         config(['laravel-sitemap.entries' => [$combinedPage::class]]);
         SitemapChanges::record(['a:1|b']);

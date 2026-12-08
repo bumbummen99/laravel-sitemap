@@ -15,7 +15,7 @@ class GenerateSitemapCommand extends Command
 
     public function handle(): int
     {
-        SitemapChanges::record([]);
+        SitemapChanges::requestFullRebuild();
         $this->info('Sitemap generation queued.');
 
         return self::SUCCESS;

@@ -2,14 +2,26 @@
 
 declare(strict_types=1);
 
+use Carbon\Carbon;
+use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
+use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry as SitemapEntryContract;
 use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Services\SitemapRenderer;
+use SkyRaptor\LaravelSitemap\Services\SitemapRenderOptions;
 use Spatie\Sitemap\Tags\Url;
 
-beforeEach(function (): void {
-    config(['laravel-sitemap.cache_store' => 'array']);
-});
+/** @return array<string, string> */
+function renderSitemapEntry(SitemapEntryContract $entry): array
+{
+    $renderer = new SitemapRenderer;
+
+    return $renderer->assemble(
+        [$renderer->renderEntry($entry, CarbonImmutable::parse('2026-01-01 UTC'))],
+        SitemapRenderOptions::fromConfiguration(),
+    );
+}
 
 it('renders image metadata from a custom URL tag', function (): void {
     $entry = new class extends SitemapEntry
@@ -24,9 +36,8 @@ it('renders image metadata from a custom URL tag', function (): void {
             return $url->addImage('https://example.test/images/static.jpg');
         }
     };
-    config(['laravel-sitemap.entries' => [$entry::class]]);
 
-    $files = app(SitemapRenderer::class)->render();
+    $files = renderSitemapEntry($entry);
 
     $document = new SimpleXMLElement($files['sitemap.xml']);
     expect((string) $document->url->loc)->toBe('https://example.test/static')
@@ -34,9 +45,48 @@ it('renders image metadata from a custom URL tag', function (): void {
         ->toBe('https://example.test/images/static.jpg');
 });
 
+it('captures URL tags and the index date before a custom entry mutates them', function (): void {
+    $entry = new class(Carbon::parse('2026-01-02 UTC')) implements SitemapEntryContract
+    {
+        public function __construct(private Carbon $modifiedAt) {}
+
+        public function modificationPage(): ?string
+        {
+            return null;
+        }
+
+        public function getLastModificationDate(CarbonInterface $lastDeployment): CarbonInterface
+        {
+            return $this->modifiedAt;
+        }
+
+        public function urls(CarbonInterface $lastDeployment): iterable
+        {
+            $tag = Url::create('https://example.test/first')->setLastModificationDate($this->modifiedAt);
+            yield $tag;
+
+            $this->modifiedAt->addDay();
+            yield $tag->setUrl('https://example.test/second')->setLastModificationDate($this->modifiedAt);
+        }
+    };
+    config(['laravel-sitemap.max_tags_per_sitemap' => 1]);
+
+    $files = renderSitemapEntry($entry);
+
+    $index = new SimpleXMLElement($files['sitemap.xml']);
+    $first = new SimpleXMLElement($files['sitemap_0.xml']);
+    $second = new SimpleXMLElement($files['sitemap_1.xml']);
+
+    expect((string) $first->url->loc)->toBe('https://example.test/first')
+        ->and((string) $first->url->lastmod)->toBe('2026-01-02T00:00:00+00:00')
+        ->and((string) $second->url->loc)->toBe('https://example.test/second')
+        ->and((string) $second->url->lastmod)->toBe('2026-01-03T00:00:00+00:00')
+        ->and((string) $index->sitemap[1]->lastmod)->toBe('2026-01-02T00:00:00+00:00');
+});
+
 it('rejects a sitemap size limit outside the protocol maximum', function (): void {
     config(['laravel-sitemap.max_tags_per_sitemap' => 50001]);
 
-    expect(fn () => app(SitemapRenderer::class)->render())
+    expect(fn () => SitemapRenderOptions::fromConfiguration())
         ->toThrow(LogicException::class, 'between 1 and 50000');
 });

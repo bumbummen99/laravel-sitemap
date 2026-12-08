@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
+use Carbon\CarbonInterface;
 use Illuminate\Cache\Events\CacheMissed;
+use Illuminate\Cache\Events\WritingKey;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -15,6 +17,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\View;
+use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Entries\EloquentSitemapEntry;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Observers\SitemapObserver;
@@ -25,6 +28,7 @@ use SkyRaptor\LaravelSitemap\Tests\Fixtures\CallbackSitemapEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapPostsEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
+use Spatie\Sitemap\Tags\Url;
 
 beforeEach(function (): void {
     config([
@@ -54,6 +58,7 @@ it('still serves a legacy cached XML document', function (): void {
     Cache::store('sitemap')->forever('sitemap.xml', '<old/>');
 
     $this->get('/sitemap.xml')->assertOk()->assertHeader('Content-Type', 'application/xml')->assertContent('<old/>');
+    $this->get('/sitemap_0.xml')->assertNotFound();
 });
 
 it('records changes transactionally and generates the pending sitemap', function (): void {
@@ -72,18 +77,29 @@ it('records changes transactionally and generates the pending sitemap', function
         ->assertSee('https://example.test/test', false)->assertSee('2026-01-02T10:00:00', false);
 });
 
+it('does not request a rebuild when no pages have changed', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    Bus::dispatchNow(new GenerateSitemap);
+
+    SitemapChanges::record([]);
+    Queue::assertNotPushed(GenerateSitemap::class);
+
+    $this->artisan('sitemap:recover')->assertSuccessful();
+    Queue::assertNotPushed(GenerateSitemap::class);
+});
+
 it('refreshes entries with numeric modification page names', function (string $page): void {
     Queue::fake([GenerateSitemap::class]);
-    $entry = match ($page) {
-        '0' => new class extends SitemapTestEntry
+    $entry = new class($page) extends SitemapTestEntry
+    {
+        public function __construct(private readonly string $page) {}
+
+        public function modificationPage(): ?string
         {
-            public const ?string MODIFICATION_PAGE = '0';
-        },
-        '123' => new class extends SitemapTestEntry
-        {
-            public const ?string MODIFICATION_PAGE = '123';
-        },
+            return $this->page;
+        }
     };
+    app()->instance($entry::class, $entry);
     config(['laravel-sitemap.entries' => [$entry::class]]);
 
     $this->travelTo(Carbon::parse('2026-01-02 UTC'));
@@ -96,6 +112,44 @@ it('refreshes entries with numeric modification page names', function (string $p
 
     $this->get('/sitemap.xml')->assertOk()->assertSee('2026-01-03T00:00:00', false);
 })->with(['0', '123']);
+
+it('publishes and refreshes an entry that implements only the entry contract', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $this->travelTo(Carbon::parse('2026-01-05 UTC'));
+    $entry = new class implements SitemapEntry
+    {
+        public string $location = 'https://example.test/custom';
+
+        public function modificationPage(): ?string
+        {
+            return 'custom-source';
+        }
+
+        public function getLastModificationDate(CarbonInterface $lastDeployment): CarbonInterface
+        {
+            return $lastDeployment->subDay();
+        }
+
+        public function urls(CarbonInterface $lastDeployment): iterable
+        {
+            yield Url::create($this->location)->setLastModificationDate($lastDeployment->subDays(2));
+        }
+    };
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+
+    Bus::dispatchNow(new GenerateSitemap);
+    $xml = new SimpleXMLElement($this->get('/sitemap.xml')->assertOk()->getContent());
+    expect((string) $xml->url->loc)->toBe($entry->location)
+        ->and(Carbon::parse((string) $xml->url->lastmod)->utc()->toDateString())->toBe('2026-01-03');
+
+    $entry->location = 'https://example.test/updated';
+    SitemapChanges::record(['custom-source']);
+    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
+
+    $this->get('/sitemap.xml')->assertOk()
+        ->assertSee($entry->location, false)->assertDontSee('https://example.test/custom', false);
+});
 
 it('renders each matching model as an individual sitemap URL', function (): void {
     config([
@@ -171,9 +225,12 @@ it('reads dynamic URLs from the primary database connection', function (): void 
     };
     $entry = new class($model) extends EloquentSitemapEntry
     {
-        public const ?string MODIFICATION_PAGE = 'read-write';
-
         public function __construct(private Model $model) {}
+
+        public function modificationPage(): ?string
+        {
+            return 'read-write';
+        }
 
         protected function query(): Builder
         {
@@ -294,14 +351,14 @@ it('restores a coherent sitemap when another build commits during the read', fun
     }
 });
 
-it('warms the runtime cache during recovery without queuing a rebuild', function (bool $invalidPayload): void {
+it('warms the runtime cache during recovery without queuing a rebuild', function (int|array|null $cached): void {
     Queue::fake([GenerateSitemap::class]);
     Bus::dispatchNow(new GenerateSitemap);
     $published = $this->get('/sitemap.xml')->assertOk();
     Cache::store('sitemap')->forget(GenerateSitemap::CACHE_KEY);
 
-    if ($invalidPayload) {
-        Cache::store('sitemap')->forever(GenerateSitemap::CACHE_KEY, 42);
+    if ($cached !== null) {
+        Cache::store('sitemap')->forever(GenerateSitemap::CACHE_KEY, $cached);
     }
 
     $this->artisan('sitemap:recover')->assertSuccessful();
@@ -316,7 +373,12 @@ it('warms the runtime cache during recovery without queuing a rebuild', function
     }
 
     Queue::assertNotPushed(GenerateSitemap::class);
-})->with(['cache miss' => [false], 'invalid cached publication' => [true]]);
+})->with([
+    'cache miss' => [null],
+    'invalid cached publication' => [42],
+    'invalid cached root' => [['sitemap.xml' => ['invalid']]],
+    'invalid cached child' => [['sitemap.xml' => '<outdated/>', 'sitemap_0.xml' => 42]],
+]);
 
 it('serves the committed snapshot without warming the cache during a rebuild', function (): void {
     Queue::fake([GenerateSitemap::class]);
@@ -338,7 +400,7 @@ it('serves the committed snapshot without warming the cache during a rebuild', f
     Bus::dispatchNow(new GenerateSitemap);
     Cache::store('sitemap')->flush();
 
-    SitemapChanges::record([$entry::MODIFICATION_PAGE]);
+    SitemapChanges::record([$entry->modificationPage()]);
     $readDuringBuild = true;
     Bus::dispatchNow(new GenerateSitemap);
 
@@ -346,22 +408,37 @@ it('serves the committed snapshot without warming the cache during a rebuild', f
         ->assertDontSee('https://example.test/previous', false);
 });
 
-it('serves a publication made after a cache miss without loading the snapshot', function (): void {
+it('serves a publication made after a cache miss without loading the snapshot', function (bool $lockHeld): void {
     Queue::fake([GenerateSitemap::class]);
     $this->artisan('sitemap:generate')->assertSuccessful();
+    $store = Cache::store('sitemap')->getStore();
+    assert($store instanceof LockProvider);
+    $lock = $store->lock(GenerateSitemap::LOCK_KEY, GenerateSitemap::LOCK_TTL_SECONDS);
 
-    Event::listen(CacheMissed::class, function (CacheMissed $miss): void {
+    Event::listen(CacheMissed::class, function (CacheMissed $miss) use ($lock, $lockHeld): void {
         if ($miss->storeName !== 'sitemap' || $miss->key !== GenerateSitemap::CACHE_KEY) {
             return;
         }
 
         Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
+
+        if ($lockHeld) {
+            expect($lock->get())->toBeTrue();
+        }
+
         Schema::drop('sitemap_snapshots');
     });
 
     $this->withoutExceptionHandling();
-    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/test', false);
-});
+
+    try {
+        $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/test', false);
+    } finally {
+        if ($lockHeld) {
+            $lock->release();
+        }
+    }
+})->with(['lock available' => [false], 'lock held' => [true]]);
 
 it('restores the original sitemap layout and stylesheet from a cold cache', function (): void {
     config([
@@ -407,7 +484,7 @@ it('keeps the previous publication and pending rebuild when XML assembly fails',
         'laravel-sitemap.max_tags_per_sitemap' => 1,
         'laravel-sitemap.stylesheet_url' => 'https://example.test/new.xsl',
     ]);
-    SitemapChanges::record([$entry::MODIFICATION_PAGE]);
+    SitemapChanges::record([$entry->modificationPage()]);
 
     $failIndexRendering = true;
     View::composer('sitemap::sitemapIndex.index', static function () use (&$failIndexRendering): void {
@@ -438,6 +515,72 @@ it('keeps the previous publication and pending rebuild when XML assembly fails',
     $this->get('/sitemap_0.xml')->assertOk()->assertSee($url, false);
 });
 
+it('retries a failed cache publication using the committed entry results', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $url = 'https://example.test/previous';
+    $entry = new CallbackSitemapEntry(function () use (&$url): string {
+        return $url;
+    });
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+
+    Bus::dispatchNow(new GenerateSitemap);
+    $previous = $this->get('/sitemap.xml')->assertOk()->getContent();
+    $url = 'https://example.test/current';
+    SitemapChanges::record([$entry->modificationPage()]);
+
+    Event::listen(WritingKey::class, static function (WritingKey $event): void {
+        if ($event->storeName === 'sitemap' && $event->key === GenerateSitemap::CACHE_KEY) {
+            throw new RuntimeException('Sitemap cache is unavailable.');
+        }
+    });
+
+    expect(fn () => Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole()))
+        ->toThrow(RuntimeException::class, 'Sitemap cache is unavailable.');
+    Event::forget(WritingKey::class);
+
+    $this->get('/sitemap.xml')->assertOk()->assertContent($previous);
+
+    $url = 'https://example.test/unrecorded';
+    Queue::fake([GenerateSitemap::class]);
+    $this->artisan('sitemap:recover')->assertSuccessful();
+    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
+    $this->get('/sitemap.xml')->assertOk()
+        ->assertSee('https://example.test/current', false)->assertDontSee($url, false);
+
+    Queue::fake([GenerateSitemap::class]);
+    $this->artisan('sitemap:recover')->assertSuccessful();
+    Queue::assertNotPushed(GenerateSitemap::class);
+});
+
+it('uses a single deployment timestamp for all entries rendered by a build', function (): void {
+    $this->travelTo(Carbon::parse('2026-01-02 UTC'));
+    $this->artisan('sitemap:set-deployment-timestamp')->assertSuccessful();
+
+    $entry = new CallbackSitemapEntry(function (): string {
+        $this->travelTo(Carbon::parse('2026-01-03 UTC'));
+        $this->artisan('sitemap:set-deployment-timestamp')->assertSuccessful();
+
+        return 'https://example.test/first';
+    });
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class, SitemapTestEntry::class]]);
+
+    Bus::dispatchNow(new GenerateSitemap);
+
+    $xml = new SimpleXMLElement($this->get('/sitemap.xml')->assertOk()->getContent());
+    $datesByUrl = [];
+
+    foreach ($xml->url as $url) {
+        $datesByUrl[(string) $url->loc] = Carbon::parse((string) $url->lastmod)->utc()->toDateString();
+    }
+
+    expect($datesByUrl)->toEqual([
+        'https://example.test/first' => '2026-01-02',
+        'https://example.test/test' => '2026-01-02',
+    ]);
+});
+
 it('refreshes entries according to the rebuild requested', function (bool $fullBuild): void {
     Queue::fake([GenerateSitemap::class]);
     $changedUrl = 'https://example.test/original';
@@ -452,7 +595,10 @@ it('refreshes entries according to the rebuild requested', function (bool $fullB
         return $otherUrl;
     }) extends CallbackSitemapEntry
     {
-        public const ?string MODIFICATION_PAGE = 'other';
+        public function modificationPage(): ?string
+        {
+            return 'other';
+        }
     };
     app()->instance($changed::class, $changed);
     app()->instance($other::class, $other);
@@ -466,7 +612,7 @@ it('refreshes entries according to the rebuild requested', function (bool $fullB
     if ($fullBuild) {
         $this->artisan('sitemap:generate')->assertSuccessful();
     } else {
-        SitemapChanges::record([$changed::MODIFICATION_PAGE]);
+        SitemapChanges::record([$changed->modificationPage()]);
     }
 
     Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
@@ -573,7 +719,10 @@ it('updates a child sitemap lastmod when an earlier entry becomes empty', functi
 
     $firstEntry = new class extends SitemapPostsEntry
     {
-        public const ?string MODIFICATION_PAGE = 'first';
+        public function modificationPage(): ?string
+        {
+            return 'first';
+        }
 
         protected function query(): Builder
         {
@@ -587,7 +736,10 @@ it('updates a child sitemap lastmod when an earlier entry becomes empty', functi
     };
     $remainingEntry = new class extends SitemapPostsEntry
     {
-        public const ?string MODIFICATION_PAGE = 'remaining';
+        public function modificationPage(): ?string
+        {
+            return 'remaining';
+        }
 
         protected function query(): Builder
         {
@@ -676,7 +828,7 @@ it('uses tracked model dates on cold start and recorded dates thereafter', funct
 
     expect($entry->getLastModificationDate($deployment)->toDateTimeString())->toBe('2026-01-02 10:00:00');
     $this->travelTo(Carbon::parse('2026-01-03 10:00:00 UTC'));
-    SitemapChanges::record([$entry::MODIFICATION_PAGE]);
+    SitemapChanges::record([$entry->modificationPage()]);
 
     expect($entry->getLastModificationDate(Carbon::parse('2026-01-04 10:00:00 UTC'))->toDateTimeString())->toBe('2026-01-03 10:00:00');
 });
@@ -719,7 +871,7 @@ it('keeps a concurrent change pending when a generation finishes', function (): 
     $entry = new CallbackSitemapEntry(function () use (&$changeDuringBuild): string {
         if ($changeDuringBuild) {
             $changeDuringBuild = false;
-            SitemapChanges::record([CallbackSitemapEntry::MODIFICATION_PAGE]);
+            SitemapChanges::record(['callback']);
 
             return 'https://example.test/previous';
         }
@@ -729,7 +881,7 @@ it('keeps a concurrent change pending when a generation finishes', function (): 
     app()->instance($entry::class, $entry);
     config(['laravel-sitemap.entries' => [$entry::class]]);
 
-    SitemapChanges::record([$entry::MODIFICATION_PAGE]);
+    SitemapChanges::record([$entry->modificationPage()]);
     Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/previous', false);
 
@@ -749,7 +901,10 @@ it('uses a custom model query on cold start and allows deployment opt-in', funct
     ]);
     $entry = new class extends SitemapTestEntry
     {
-        public const bool UPDATED_ON_DEPLOYMENT = true;
+        protected function updatedOnDeployment(): bool
+        {
+            return true;
+        }
 
         /** @return list<Builder<SitemapTestModel>> */
         protected function trackedModelQueries(): array
@@ -760,7 +915,7 @@ it('uses a custom model query on cold start and allows deployment opt-in', funct
 
     expect($entry->getLastModificationDate(Carbon::parse('2026-01-01 UTC'))->toDateTimeString())->toBe('2026-01-02 00:00:00');
     $this->travelTo(Carbon::parse('2026-01-03 UTC'));
-    SitemapChanges::record([$entry::MODIFICATION_PAGE]);
+    SitemapChanges::record([$entry->modificationPage()]);
 
     expect($entry->getLastModificationDate(Carbon::parse('2026-01-05 UTC'))->toDateTimeString())->toBe('2026-01-05 00:00:00');
 });
@@ -799,7 +954,10 @@ it('invalidates only pages referencing a changed media item', function (): void 
     };
     $unrelatedEntry = new class extends SitemapTestEntry
     {
-        public const ?string MODIFICATION_PAGE = 'other';
+        public function modificationPage(): ?string
+        {
+            return 'other';
+        }
     };
     config(['laravel-sitemap.entries' => [$entry::class, $unrelatedEntry::class]]);
 

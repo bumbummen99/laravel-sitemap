@@ -31,7 +31,7 @@ abstract class EloquentSitemapEntry extends SitemapEntrySource
     {
         $query = $this->query();
 
-        return in_array($query->getModel()::class, static::TRACKED_MODELS, true) ? [$query] : [];
+        return in_array($query->getModel()::class, $this->trackedModels(), true) ? [$query] : [];
     }
 
     /** @return iterable<Url> */
@@ -42,7 +42,7 @@ abstract class EloquentSitemapEntry extends SitemapEntrySource
 
             if (! $lastModified instanceof CarbonInterface) {
                 $lastModified = $lastDeployment;
-            } elseif (static::UPDATED_ON_DEPLOYMENT) {
+            } elseif ($this->updatedOnDeployment()) {
                 $lastModified = $lastModified->max($lastDeployment);
             }
 

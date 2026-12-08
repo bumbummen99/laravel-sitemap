@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Support;
 
-use Carbon\CarbonInterface;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use RuntimeException;
@@ -13,7 +13,7 @@ class DeploymentTimestamp
 {
     public const string CACHE_KEY = 'sitemap:deployment_timestamp';
 
-    public static function get(): CarbonInterface
+    public static function get(): CarbonImmutable
     {
         $cache = Cache::store(config('laravel-sitemap.cache_store'));
         $timestamp = $cache->get(self::CACHE_KEY);
@@ -27,6 +27,6 @@ class DeploymentTimestamp
             throw new RuntimeException('The sitemap deployment timestamp could not be read.');
         }
 
-        return Carbon::parse($timestamp);
+        return CarbonImmutable::parse($timestamp);
     }
 }

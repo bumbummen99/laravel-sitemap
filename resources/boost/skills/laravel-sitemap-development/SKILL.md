@@ -26,18 +26,19 @@ Use this skill when a Laravel application needs to integrate the Laravel Sitemap
 
 - Publish `laravel-sitemap-config` and `laravel-sitemap-migrations`; run migrations.
 - Register `SkyRaptor\LaravelSitemap\Entries\SitemapEntry` classes for fixed URLs, or `SkyRaptor\LaravelSitemap\Entries\EloquentSitemapEntry` classes for one URL per model, in `laravel-sitemap.entries`.
+- If an entry needs its own base class, implement `SkyRaptor\LaravelSitemap\Contracts\SitemapEntry` directly. For automatic tracking, use `Contracts\TrackedSitemapEntry` with `Concerns\TracksSitemapEntryChanges`.
 - For dynamic entries, implement `query(): Builder`; it is read in chunks of 1,000. Each URL uses that model's `updated_at` as `lastmod`, falling back to deployment time. Models implementing Spatie's `Sitemapable` are mapped automatically; otherwise implement `getUrlForModel(Model $model)`.
 - Use Spatie `Url` tags from `Sitemapable::toSitemapTag()` or override `customizeUrl(Url $url, ?Model $model)` to add image, video, news, or alternate-language tags. Set `stylesheet_url` for XML styling. `max_tags_per_sitemap` defaults to 50,000; larger sitemaps are served through `/sitemap.xml` as an index and numbered `/sitemap_N.xml` children. Child index `lastmod` reflects recorded page modifications, including entries contributing no unique URLs; individual URL `lastmod` remains per-model.
-- Set `MODIFICATION_PAGE` and `TRACKED_MODELS` on entries that should rebuild when models change; add `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges` to those models. Override `trackedModelQueries()` for constrained cold-start dates on fixed URLs and `shouldTrackModelChange()` for conditional model events.
-- For Spatie Settings, explicitly enable `settings_integration`, declare tracked settings, and use `SkyRaptor\LaravelSitemap\Contracts\TrackedSettings` and `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapSettings`.
-- For application-specific media events, override `usesMedia()` and call `app(SkyRaptor\LaravelSitemap\Services\LaravelSitemap::class)->mediaChanged($id)` after the media change.
+- Override `modificationPage()` and `trackedModels()` on entries that should rebuild when models change; add `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges` to those models. Override `trackedModelQueries()` for constrained cold-start dates on fixed URLs and `shouldTrackModelChange()` for conditional model events.
+- For Spatie Settings, explicitly enable `settings_integration` and return the settings classes from `trackedSettings()` on the entry. Those classes implement `SkyRaptor\LaravelSitemap\Contracts\TrackedSettings` and use `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapSettings`.
+- For application-specific media events, override `usesMedia()` on entries with a modification page and call `SkyRaptor\LaravelSitemap\Facades\LaravelSitemap::mediaChanged($id)` after the media change.
 
 ### 3. Operate the queue
 
 - After deployment run `sitemap:set-deployment-timestamp` and `sitemap:generate`.
 - Schedule `sitemap:recover` every minute and keep queue workers and the scheduler running.
 - Share the configured lock-capable cache, default lock-capable cache, and default database among processes. Read page revisions and dynamic entry queries from the primary database, not a lagging replica.
-- Tracked changes recompute only entries associated with their modification page. `sitemap:generate` forces all entries to refresh.
+- Tracked changes recompute only entries associated with their modification page. `sitemap:generate` or `SitemapChanges::requestFullRebuild()` forces all entries to refresh.
 - Generated entry results and the published manifest are durable in the database. A cold runtime cache restores the previous sitemap without querying application models; HTTP 503 is returned only before the first successful build.
 
 ## Rules, References, and Templates

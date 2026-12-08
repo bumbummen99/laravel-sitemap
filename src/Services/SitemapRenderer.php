@@ -4,82 +4,52 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Services;
 
-use Carbon\Carbon;
-use Carbon\CarbonInterface;
+use Carbon\CarbonImmutable;
 use LogicException;
 use RuntimeException;
-use SkyRaptor\LaravelSitemap\Entries\SitemapEntrySource;
+use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Models\SitemapEntryResult;
-use SkyRaptor\LaravelSitemap\Support\DeploymentTimestamp;
-use Spatie\Sitemap\Sitemap;
 use Spatie\Sitemap\SitemapIndex;
 use Spatie\Sitemap\Tags\Sitemap as SitemapTag;
 
 /** @phpstan-import-type RenderedEntry from SitemapEntryResult */
 class SitemapRenderer
 {
-    private const int MAX_SITEMAP_ITEMS = 50000;
-
-    private const string CHUNK_INDEX_PLACEHOLDER = 'SITEMAPINDEXTOKEN';
-
-    public function __construct(private LaravelSitemap $laravelSitemap) {}
-
-    /** @return array<string, string> XML documents keyed by filename. */
-    public function render(): array
-    {
-        $results = [];
-        $deployment = DeploymentTimestamp::get();
-        $options = $this->renderOptions();
-
-        foreach ($this->laravelSitemap->entries() as $entry) {
-            $results[] = $this->renderEntry($entry, $deployment);
-        }
-
-        return $this->renderResults($results, $options);
-    }
-
     /**
      * Prepare URL fragments for persistence so later builds can reuse them without loading models.
      *
      * @return RenderedEntry
      */
-    public function renderEntry(SitemapEntrySource $entry, ?CarbonInterface $deployment = null): array
+    public function renderEntry(SitemapEntry $entry, CarbonImmutable $deployment): array
     {
-        $deployment ??= DeploymentTimestamp::get();
-        $lastModified = $entry->getLastModificationDate($deployment);
-        $sitemap = Sitemap::create();
-        $urls = [];
+        $lastModifiedAt = $entry->getLastModificationDate($deployment)->format(DATE_ATOM);
+        $fragments = [];
         $seenUrls = [];
 
-        foreach ($entry->urls($deployment) as $url) {
-            if (isset($seenUrls[$url->url])) {
+        foreach ($entry->urls($deployment) as $tag) {
+            $url = $tag->url;
+
+            if (isset($seenUrls[$url])) {
                 continue;
             }
 
-            $seenUrls[$url->url] = true;
-            $urls[] = $url->url;
-            $sitemap->add($url);
-        }
+            $seenUrls[$url] = true;
+            $xml = trim($this->renderView('sitemap::'.$tag->getType(), ['tag' => $tag]));
 
-        preg_match_all('~<url>.*?</url>~s', $sitemap->render(), $matches);
+            if (! str_starts_with($xml, '<url>') || ! str_ends_with($xml, '</url>')) {
+                throw new RuntimeException('Expected a sitemap URL fragment for '.$entry::class.'.');
+            }
 
-        if (count($matches[0]) !== count($urls)) {
-            throw new RuntimeException('Unable to persist rendered URLs for '.$entry::class.'.');
-        }
-
-        $urlData = [];
-
-        foreach ($urls as $index => $url) {
-            $urlData[] = [
+            $fragments[] = [
                 'url' => $url,
-                'xml' => '    '.$matches[0][$index]."\n",
+                'xml' => '    '.$xml."\n",
             ];
         }
 
         return [
             'entry_key' => self::entryKey($entry),
-            'last_modified_at' => $lastModified->format(DATE_ATOM),
-            'url_data' => json_encode($urlData, JSON_THROW_ON_ERROR),
+            'last_modified_at' => $lastModifiedAt,
+            'url_data' => json_encode($fragments, JSON_THROW_ON_ERROR),
         ];
     }
 
@@ -87,32 +57,29 @@ class SitemapRenderer
      * Assemble XML files in entry order, keeping the first occurrence of each URL.
      *
      * @param  list<RenderedEntry>  $results
-     * @param  array{max_tags_per_sitemap: int, stylesheet_url: ?string, chunk_url_template: string}|null  $options
      * @return array<string, string>
      */
-    public function renderResults(array $results, ?array $options = null): array
+    public function assemble(array $results, SitemapRenderOptions $options): array
     {
-        $options ??= $this->renderOptions();
-        $maxTagsPerSitemap = $options['max_tags_per_sitemap'];
-        $stylesheetUrl = $options['stylesheet_url'];
-        $urlData = $this->uniqueUrlFragments($results);
-        $urls = $urlData['fragments'];
+        $maxTagsPerSitemap = $options->maxTagsPerSitemap;
+        $stylesheetUrl = $options->stylesheetUrl;
+        ['fragments' => $urls, 'unrepresentedEntryModifiedAt' => $unrepresentedEntryModifiedAt] = $this->uniqueUrlFragments($results);
         $urlCount = count($urls);
 
         if ($urlCount <= $maxTagsPerSitemap) {
-            return ['sitemap.xml' => $this->renderUrlFragments(array_column($urls, 'xml'), $stylesheetUrl)];
+            return ['sitemap.xml' => $this->renderUrlSet(array_column($urls, 'xml'), $stylesheetUrl)];
         }
 
         $sitemaps = [];
         $sitemapIndex = SitemapIndex::create();
 
         for ($offset = 0, $chunkIndex = 0; $offset < $urlCount; $offset += $maxTagsPerSitemap, $chunkIndex++) {
-            if ($chunkIndex >= self::MAX_SITEMAP_ITEMS) {
+            if ($chunkIndex >= SitemapRenderOptions::MAX_SITEMAP_ITEMS) {
                 throw new LogicException('A sitemap index cannot contain more than 50000 child sitemaps.');
             }
 
             $chunk = array_slice($urls, $offset, $maxTagsPerSitemap);
-            $sitemaps["sitemap_{$chunkIndex}.xml"] = $this->renderUrlFragments(
+            $sitemaps["sitemap_{$chunkIndex}.xml"] = $this->renderUrlSet(
                 array_column($chunk, 'xml'),
                 $stylesheetUrl,
             );
@@ -123,12 +90,12 @@ class SitemapRenderer
                 $lastModified = $lastModified->max($item['entryModifiedAt']);
             }
 
-            if ($urlData['unrepresentedEntryModifiedAt'] !== null) {
-                $lastModified = $lastModified->max($urlData['unrepresentedEntryModifiedAt']);
+            if ($unrepresentedEntryModifiedAt !== null) {
+                $lastModified = $lastModified->max($unrepresentedEntryModifiedAt);
             }
 
             $sitemapIndex->add(
-                SitemapTag::create(str_replace(self::CHUNK_INDEX_PLACEHOLDER, (string) $chunkIndex, $options['chunk_url_template']))
+                SitemapTag::create($options->chunkUrl($chunkIndex))
                     ->setLastModificationDate($lastModified),
             );
         }
@@ -138,66 +105,16 @@ class SitemapRenderer
         return $sitemaps;
     }
 
-    /**
-     * Recreate the published files from stored results and options, not current configuration.
-     *
-     * @return array<string, string>|null
-     */
-    public function restoreSnapshot(): ?array
-    {
-        $snapshot = app(SitemapSnapshotStore::class)->loadPublished();
-
-        if ($snapshot === null) {
-            return null;
-        }
-
-        return $this->renderResults($snapshot['results'], $this->validateStoredOptions($snapshot['options']));
-    }
-
-    /** @return array{max_tags_per_sitemap: int, stylesheet_url: ?string, chunk_url_template: string} */
-    private function validateStoredOptions(mixed $options): array
-    {
-        $stylesheetUrl = $options['stylesheet_url'] ?? null;
-
-        if (! is_array($options)
-            || ! is_int($options['max_tags_per_sitemap'] ?? null)
-            || $options['max_tags_per_sitemap'] < 1
-            || $options['max_tags_per_sitemap'] > self::MAX_SITEMAP_ITEMS
-            || ! is_string($options['chunk_url_template'] ?? null)
-            || ! str_contains($options['chunk_url_template'], self::CHUNK_INDEX_PLACEHOLDER)
-            || ($stylesheetUrl !== null && ! is_string($stylesheetUrl))) {
-            throw new RuntimeException('The persisted sitemap snapshot has invalid render options.');
-        }
-
-        return [
-            'max_tags_per_sitemap' => $options['max_tags_per_sitemap'],
-            'stylesheet_url' => $stylesheetUrl,
-            'chunk_url_template' => $options['chunk_url_template'],
-        ];
-    }
-
-    public static function entryKey(SitemapEntrySource $entry): string
+    public static function entryKey(SitemapEntry $entry): string
     {
         return hash('sha256', $entry::class);
     }
 
     /**
-     * @return array{max_tags_per_sitemap: int, stylesheet_url: ?string, chunk_url_template: string}
-     */
-    public function renderOptions(): array
-    {
-        return [
-            'max_tags_per_sitemap' => $this->maxTagsPerSitemap(),
-            'stylesheet_url' => $this->stylesheetUrl(),
-            'chunk_url_template' => route('sitemap.chunk', ['index' => self::CHUNK_INDEX_PLACEHOLDER]),
-        ];
-    }
-
-    /**
      * @param  list<RenderedEntry>  $results
      * @return array{
-     *     fragments: list<array{xml: string, entryModifiedAt: CarbonInterface}>,
-     *     unrepresentedEntryModifiedAt: CarbonInterface|null
+     *     fragments: list<array{xml: string, entryModifiedAt: CarbonImmutable}>,
+     *     unrepresentedEntryModifiedAt: CarbonImmutable|null
      * }
      */
     private function uniqueUrlFragments(array $results): array
@@ -207,9 +124,8 @@ class SitemapRenderer
         $unrepresentedEntryModifiedAt = null;
 
         foreach ($results as $result) {
-            $entryModifiedAt = $result['last_modified_at'] === null
-                ? DeploymentTimestamp::get()
-                : Carbon::parse($result['last_modified_at']);
+            $entryModifiedAt = CarbonImmutable::createFromFormat(DATE_ATOM, $result['last_modified_at'])
+                ?? throw new RuntimeException("Invalid stored modification date for {$result['entry_key']}.");
             $storedUrls = json_decode($result['url_data'], true, flags: JSON_THROW_ON_ERROR);
             $entryHasUniqueUrl = false;
 
@@ -245,24 +161,21 @@ class SitemapRenderer
     }
 
     /** @param list<string> $fragments */
-    private function renderUrlFragments(array $fragments, ?string $stylesheetUrl): string
+    private function renderUrlSet(array $fragments, ?string $stylesheetUrl): string
     {
-        $xml = Sitemap::create()->render();
+        return $this->addStylesheet($this->renderView('laravel-sitemap::urlset', ['fragments' => $fragments]), $stylesheetUrl);
+    }
 
-        if ($fragments !== []) {
-            $urlSetStart = strpos($xml, '<urlset ');
-            $bodyStart = $urlSetStart === false ? false : strpos($xml, ">\n", $urlSetStart);
-            $urlSetEnd = strrpos($xml, '</urlset>');
+    /** @param array<string, mixed> $data */
+    private function renderView(string $name, array $data): string
+    {
+        $views = view();
 
-            if ($bodyStart === false || $urlSetEnd === false) {
-                throw new LogicException('Rendered sitemap XML is missing its URL set.');
-            }
-
-            $bodyStart += 2;
-            $xml = substr($xml, 0, $bodyStart).implode('', $fragments).substr($xml, $urlSetEnd);
+        if (! $views->exists($name)) {
+            throw new RuntimeException("Sitemap view {$name} is not registered.");
         }
 
-        return $this->addStylesheet($xml, $stylesheetUrl);
+        return $views->make($name, $data)->render();
     }
 
     private function addStylesheet(string $xml, ?string $stylesheetUrl): string
@@ -283,27 +196,5 @@ class SitemapRenderer
         );
 
         return substr($xml, 0, $declarationEnd + 2)."\n".$stylesheet.substr($xml, $declarationEnd + 2);
-    }
-
-    private function maxTagsPerSitemap(): int
-    {
-        $maxTagsPerSitemap = config('laravel-sitemap.max_tags_per_sitemap', self::MAX_SITEMAP_ITEMS);
-
-        if (! is_int($maxTagsPerSitemap) || $maxTagsPerSitemap < 1 || $maxTagsPerSitemap > self::MAX_SITEMAP_ITEMS) {
-            throw new LogicException('The maximum number of URLs per sitemap must be between 1 and 50000.');
-        }
-
-        return $maxTagsPerSitemap;
-    }
-
-    private function stylesheetUrl(): ?string
-    {
-        $stylesheetUrl = config('laravel-sitemap.stylesheet_url');
-
-        if ($stylesheetUrl !== null && ! is_string($stylesheetUrl)) {
-            throw new LogicException('The sitemap stylesheet URL must be a string or null.');
-        }
-
-        return $stylesheetUrl;
     }
 }

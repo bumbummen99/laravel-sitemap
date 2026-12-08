@@ -10,6 +10,8 @@ use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 
 class SitemapObserver
 {
+    public function __construct(private readonly LaravelSitemap $sitemap) {}
+
     public function saved(Model $model): void
     {
         if ($model->wasRecentlyCreated || $model->wasChanged()) {
@@ -24,10 +26,6 @@ class SitemapObserver
 
     private function record(Model $model, string $event): void
     {
-        $pages = app(LaravelSitemap::class)->pagesForModel($model, $event);
-
-        if ($pages !== []) {
-            SitemapChanges::record($pages, $model->getConnectionName());
-        }
+        SitemapChanges::record($this->sitemap->pagesForModel($model, $event), $model->getConnectionName());
     }
 }

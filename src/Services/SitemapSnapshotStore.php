@@ -6,6 +6,7 @@ namespace SkyRaptor\LaravelSitemap\Services;
 
 use Closure;
 use Illuminate\Database\Connection;
+use Illuminate\Database\DatabaseManager;
 use RuntimeException;
 use SkyRaptor\LaravelSitemap\Models\SitemapEntryResult;
 use SkyRaptor\LaravelSitemap\Models\SitemapSnapshot;
@@ -20,13 +21,15 @@ class SitemapSnapshotStore
 
     private const int RESULT_DELETE_BATCH_SIZE = 500;
 
-    public function __construct(private Connection $database) {}
+    public function __construct(private readonly DatabaseManager $database) {}
 
-    /** @return array{results: list<RenderedEntry>, options: mixed}|null */
+    /** @return array{results: list<RenderedEntry>, options: SitemapRenderOptions}|null */
     public function loadPublished(): ?array
     {
-        return $this->database->transaction(function (): ?array {
-            $snapshot = $this->lockPublished();
+        $connection = $this->database->connection();
+
+        return $connection->transaction(function () use ($connection): ?array {
+            $snapshot = $this->lockPublished($connection);
 
             if ($snapshot === null) {
                 return null;
@@ -46,8 +49,8 @@ class SitemapSnapshotStore
             }
 
             return [
-                'results' => SitemapEntryResult::loadInManifestOrder($entryKeys, $this->database->getNameWithReadWriteType()),
-                'options' => $options,
+                'results' => SitemapEntryResult::loadInManifestOrder($entryKeys, $connection->getNameWithReadWriteType()),
+                'options' => SitemapRenderOptions::fromSnapshot($options),
             ];
         });
     }
@@ -56,68 +59,79 @@ class SitemapSnapshotStore
      * Replace the published manifest and changed results only if XML assembly succeeds.
      *
      * @param  list<string>  $entryKeys
-     * @param  array<string, int|string|null>  $options
      * @param  list<VersionedEntry>  $updatedResults
      * @param  Closure(list<RenderedEntry>): array<string, string>  $assemble
      * @return array<string, string>
      */
-    public function commitBuild(array $entryKeys, array $options, int $fullVersion, array $updatedResults, Closure $assemble): array
-    {
+    public function commitBuild(
+        array $entryKeys,
+        SitemapRenderOptions $options,
+        int $fullVersion,
+        array $updatedResults,
+        Closure $assemble,
+    ): array {
         $entryManifest = json_encode($entryKeys, JSON_THROW_ON_ERROR);
+        $renderOptions = json_encode($options->toSnapshot(), JSON_THROW_ON_ERROR);
+        $connection = $this->database->connection();
 
-        return $this->database->transaction(function () use ($entryKeys, $entryManifest, $options, $fullVersion, $updatedResults, $assemble): array {
-            $snapshot = $this->lockPublished();
+        return $connection->transaction(function () use ($connection, $entryKeys, $entryManifest, $renderOptions, $fullVersion, $updatedResults, $assemble): array {
+            $snapshot = $this->lockPublished($connection);
 
             foreach (array_chunk($updatedResults, self::RESULT_WRITE_BATCH_SIZE) as $batch) {
-                $this->database->table('sitemap_entry_results')->upsert(
+                $connection->table('sitemap_entry_results')->upsert(
                     $batch,
                     ['entry_key'],
                     ['source_version', 'full_version', 'last_modified_at', 'url_data'],
                 );
             }
 
-            if ($snapshot === null
+            $manifestChanged = $snapshot === null
                 || $snapshot->entry_keys !== $entryManifest
-                || (int) $snapshot->full_version < $fullVersion) {
-                $this->pruneObsoleteResults($entryKeys);
+                || (int) $snapshot->full_version !== $fullVersion;
+
+            if ($manifestChanged) {
+                $this->pruneObsoleteResults($connection, $entryKeys);
             }
 
-            $this->database->table('sitemap_snapshots')->upsert(
-                [[
-                    'id' => 1,
-                    'entry_keys' => $entryManifest,
-                    'render_options' => json_encode($options, JSON_THROW_ON_ERROR),
-                    'full_version' => $fullVersion,
-                ]],
-                ['id'],
-                ['entry_keys', 'render_options', 'full_version'],
-            );
+            if ($manifestChanged || $snapshot->render_options !== $renderOptions) {
+                $connection->table('sitemap_snapshots')->upsert(
+                    [[
+                        'id' => 1,
+                        'entry_keys' => $entryManifest,
+                        'render_options' => $renderOptions,
+                        'full_version' => $fullVersion,
+                    ]],
+                    ['id'],
+                    ['entry_keys', 'render_options', 'full_version'],
+                );
+            }
 
-            return $assemble(SitemapEntryResult::loadInManifestOrder($entryKeys, $this->database->getNameWithReadWriteType()));
+            // A committed snapshot may still need to be republished to the runtime cache.
+            return $assemble(SitemapEntryResult::loadInManifestOrder($entryKeys, $connection->getNameWithReadWriteType()));
         });
     }
 
-    private function lockPublished(): ?SitemapSnapshot
+    private function lockPublished(Connection $connection): ?SitemapSnapshot
     {
         // Readers and writers both lock the manifest before accessing its entry results.
-        return SitemapSnapshot::on($this->database->getNameWithReadWriteType())->useWritePdo()->lockForUpdate()->find(1);
+        return SitemapSnapshot::on($connection->getNameWithReadWriteType())->useWritePdo()->lockForUpdate()->find(1);
     }
 
     /** @param list<string> $activeEntryKeys */
-    private function pruneObsoleteResults(array $activeEntryKeys): void
+    private function pruneObsoleteResults(Connection $connection, array $activeEntryKeys): void
     {
         // Keep the active keys out of SQL so large manifests do not exceed bind limits.
         $activeKeys = array_fill_keys($activeEntryKeys, true);
         $obsoleteKeys = [];
 
-        foreach ($this->database->table('sitemap_entry_results')->pluck('entry_key') as $entryKey) {
+        foreach ($connection->table('sitemap_entry_results')->pluck('entry_key') as $entryKey) {
             if (! isset($activeKeys[$entryKey])) {
                 $obsoleteKeys[] = $entryKey;
             }
         }
 
         foreach (array_chunk($obsoleteKeys, self::RESULT_DELETE_BATCH_SIZE) as $batch) {
-            $this->database->table('sitemap_entry_results')->whereIn('entry_key', $batch)->delete();
+            $connection->table('sitemap_entry_results')->whereIn('entry_key', $batch)->delete();
         }
     }
 }

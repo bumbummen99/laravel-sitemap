@@ -8,6 +8,7 @@ use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 class SitemapSnapshotCache
@@ -20,23 +21,31 @@ class SitemapSnapshotCache
 
     private ?Repository $repository = null;
 
-    public function __construct(private SitemapRenderer $renderer) {}
+    public function __construct(
+        private readonly SitemapSnapshotStore $snapshots,
+        private readonly SitemapRenderer $renderer,
+    ) {}
 
-    /** @return array<string, string>|string|null A published set of files, a legacy XML document, or a miss. */
-    public function cached(): array|string|null
+    /** @return array<string, string>|null XML files keyed by filename, or a cache miss. */
+    public function cached(): ?array
     {
         $cached = $this->cache()->get(self::CACHE_KEY);
 
+        if ($cached === null) {
+            return null;
+        }
+
         if (is_string($cached)) {
+            return ['sitemap.xml' => $cached];
+        }
+
+        if ($this->isFileMap($cached)) {
             return $cached;
         }
 
-        return is_array($cached) && isset($cached['sitemap.xml']) ? $cached : null;
-    }
+        Log::warning('Ignoring an invalid cached sitemap publication.');
 
-    public function hasCached(): bool
-    {
-        return $this->cached() !== null;
+        return null;
     }
 
     /** @param array<string, string> $sitemaps */
@@ -62,29 +71,54 @@ class SitemapSnapshotCache
     public function restore(): ?array
     {
         $lock = $this->generationLock();
-
-        if (! $lock->get()) {
-            // Serve the committed snapshot without caching it over the active build's result.
-            return $this->renderer->restoreSnapshot();
-        }
+        $canPublish = $lock->get();
 
         try {
             $cachedSitemaps = $this->cached();
 
-            if (is_array($cachedSitemaps)) {
+            if ($cachedSitemaps !== null) {
                 return $cachedSitemaps;
             }
 
-            $sitemaps = $this->renderer->restoreSnapshot();
+            $sitemaps = $this->renderPublishedSnapshot();
 
-            if ($sitemaps !== null) {
+            // With an active build, serve the snapshot without replacing the cache.
+            if ($canPublish && $sitemaps !== null) {
                 $this->publish($sitemaps);
             }
 
             return $sitemaps;
         } finally {
-            $lock->release();
+            if ($canPublish) {
+                $lock->release();
+            }
         }
+    }
+
+    /** @phpstan-assert-if-true array<string, string> $value */
+    private function isFileMap(mixed $value): bool
+    {
+        if (! is_array($value) || ! isset($value['sitemap.xml'])) {
+            return false;
+        }
+
+        foreach ($value as $filename => $xml) {
+            if (! is_string($filename) || ! is_string($xml)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /** @return array<string, string>|null */
+    private function renderPublishedSnapshot(): ?array
+    {
+        $snapshot = $this->snapshots->loadPublished();
+
+        return $snapshot === null
+            ? null
+            : $this->renderer->assemble($snapshot['results'], $snapshot['options']);
     }
 
     private function cache(): Repository

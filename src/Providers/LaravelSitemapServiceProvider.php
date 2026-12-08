@@ -10,8 +10,7 @@ use LogicException;
 use SkyRaptor\LaravelSitemap\Console\Commands\GenerateSitemapCommand;
 use SkyRaptor\LaravelSitemap\Console\Commands\RecoverSitemapCommand;
 use SkyRaptor\LaravelSitemap\Console\Commands\SetDeploymentTimestampCommand;
-use SkyRaptor\LaravelSitemap\Contracts\TrackedSettings;
-use SkyRaptor\LaravelSitemap\Entries\SitemapEntrySource;
+use SkyRaptor\LaravelSitemap\Contracts\TrackedSitemapEntry;
 use SkyRaptor\LaravelSitemap\Listeners\SettingsEventSubscriber;
 use SkyRaptor\LaravelSitemap\Listeners\SettingsSavedListener;
 use SkyRaptor\LaravelSitemap\Observers\SitemapObserver;
@@ -53,6 +52,7 @@ class LaravelSitemapServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadRoutesFrom(__DIR__.'/../../routes/laravel-sitemap.php');
+        $this->loadViewsFrom(__DIR__.'/../../resources/views', 'laravel-sitemap');
 
         $this->registerSettingsListener();
         $this->registerConfiguredModelObservers();
@@ -80,34 +80,17 @@ class LaravelSitemapServiceProvider extends ServiceProvider
         $models = [];
 
         foreach ($this->app->make(LaravelSitemap::class)->entries() as $entry) {
-            foreach ($entry::TRACKED_MODELS as $model) {
-                $models[$model] = true;
+            if (! $entry instanceof TrackedSitemapEntry) {
+                continue;
             }
 
-            $this->validateTrackedSettings($entry);
+            foreach ($entry->trackedModels() as $model) {
+                $models[$model] = true;
+            }
         }
 
         foreach (array_keys($models) as $model) {
             $model::observe(SitemapObserver::class);
-        }
-    }
-
-    private function validateTrackedSettings(SitemapEntrySource $entry): void
-    {
-        $integrationEnabled = config('laravel-sitemap.settings_integration');
-
-        if ($entry::TRACKED_SETTINGS !== [] && ! $integrationEnabled) {
-            throw new LogicException('Enable the settings integration to track settings.');
-        }
-
-        if (! $integrationEnabled) {
-            return;
-        }
-
-        foreach ($entry::TRACKED_SETTINGS as $settings) {
-            if (! is_a($settings, TrackedSettings::class, true)) {
-                throw new LogicException("Tracked settings {$settings} must implement ".TrackedSettings::class.'.');
-            }
         }
     }
 

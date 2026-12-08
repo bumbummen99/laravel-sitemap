@@ -4,16 +4,30 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Tests\Fixtures;
 
-use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
+use Carbon\CarbonInterface;
+use SkyRaptor\LaravelSitemap\Concerns\TracksSitemapEntryChanges;
+use SkyRaptor\LaravelSitemap\Contracts\TrackedSitemapEntry;
+use Spatie\Sitemap\Tags\Url;
 
-class SettingsEntry extends SitemapEntry
+class SettingsEntry implements TrackedSitemapEntry
 {
-    public const ?string MODIFICATION_PAGE = 'settings-page';
+    use TracksSitemapEntryChanges;
 
-    public const array TRACKED_SETTINGS = [FixtureSettings::class];
-
-    public function getUrl(): string
+    public function modificationPage(): ?string
     {
-        return 'https://example.test/settings';
+        return 'settings-page';
+    }
+
+    /** @return list<class-string<FixtureSettings>> */
+    public function trackedSettings(): array
+    {
+        return [FixtureSettings::class];
+    }
+
+    /** @return iterable<Url> */
+    public function urls(CarbonInterface $lastDeployment): iterable
+    {
+        yield Url::create('https://example.test/settings')
+            ->setLastModificationDate($this->getLastModificationDate($lastDeployment));
     }
 }
