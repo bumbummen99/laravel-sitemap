@@ -29,8 +29,9 @@ class PageCache
 
     public static function key(string $page, string $key): string
     {
+        $identity = hash('sha256', serialize([$page, $key]));
         $version = PageModification::versionFor($page);
 
-        return "{$key}:{$version}";
+        return "sitemap:page:{$identity}:{$version}";
     }
 }

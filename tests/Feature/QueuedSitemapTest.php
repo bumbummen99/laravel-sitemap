@@ -865,6 +865,21 @@ it('makes a late stale page cache write inaccessible after a change', function (
     Queue::assertPushed(GenerateSitemap::class);
 });
 
+it('keeps cached values for different pages separate even when revisions match', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $rememberTitle = fn (string $page, string $title): string => PageCache::remember(
+        $page, 'title', ['pages'], fn (): string => $title,
+    );
+
+    expect($rememberTitle('blog', 'Blog'))->toBe('Blog')
+        ->and($rememberTitle('news', 'News'))->toBe('News');
+
+    SitemapChanges::record(['blog']);
+
+    expect($rememberTitle('blog', 'Blog updated'))->toBe('Blog updated')
+        ->and($rememberTitle('news', 'Uncached news'))->toBe('News');
+});
+
 it('keeps a concurrent change pending when a generation finishes', function (): void {
     Queue::fake([GenerateSitemap::class]);
     $changeDuringBuild = true;

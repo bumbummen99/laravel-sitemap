@@ -6,7 +6,6 @@ namespace SkyRaptor\LaravelSitemap\Contracts;
 
 interface TrackedSettings
 {
+    /** The page revision captured before these values were loaded, or null if not cacheable. */
     public function sitemapCacheRevision(): ?string;
-
-    public function setSitemapCacheRevision(?string $revision): void;
 }

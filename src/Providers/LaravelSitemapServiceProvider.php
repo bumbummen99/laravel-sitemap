@@ -11,7 +11,6 @@ use SkyRaptor\LaravelSitemap\Console\Commands\GenerateSitemapCommand;
 use SkyRaptor\LaravelSitemap\Console\Commands\RecoverSitemapCommand;
 use SkyRaptor\LaravelSitemap\Console\Commands\SetDeploymentTimestampCommand;
 use SkyRaptor\LaravelSitemap\Contracts\TrackedSitemapEntry;
-use SkyRaptor\LaravelSitemap\Listeners\SettingsEventSubscriber;
 use SkyRaptor\LaravelSitemap\Listeners\SettingsSavedListener;
 use SkyRaptor\LaravelSitemap\Observers\SitemapObserver;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
@@ -19,7 +18,6 @@ use SkyRaptor\LaravelSitemap\Support\RevisionedSettingsCacheFactory;
 use Spatie\LaravelSettings\Events\SettingsSaved;
 use Spatie\LaravelSettings\LaravelSettingsServiceProvider;
 use Spatie\LaravelSettings\SettingsContainer;
-use Spatie\LaravelSettings\SettingsEventSubscriber as BaseSettingsEventSubscriber;
 use Spatie\LaravelSettings\Support\SettingsCacheFactory;
 
 class LaravelSitemapServiceProvider extends ServiceProvider
@@ -44,8 +42,8 @@ class LaravelSitemapServiceProvider extends ServiceProvider
             throw new LogicException('The settings integration requires the spatie/laravel-settings service provider.');
         }
 
-        $this->app->bind(BaseSettingsEventSubscriber::class, SettingsEventSubscriber::class);
         $this->app->bind(SettingsCacheFactory::class, fn () => new RevisionedSettingsCacheFactory(config('settings')));
+        // Spatie registers its scoped settings bindings with the factory from register().
         $this->app->make(SettingsContainer::class)->registerBindings();
     }
 

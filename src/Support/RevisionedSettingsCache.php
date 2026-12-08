@@ -41,10 +41,14 @@ class RevisionedSettingsCache extends SettingsCache
         return null;
     }
 
-    /** @param class-string<Settings> $settingsClass */
-    public static function revision(string $settingsClass): string
+    public function put(Settings $settings): void
     {
-        return TrackedSettingsRevision::for($settingsClass);
+        // Tracked saves invalidate by revision; only reads outside a transaction can fill the cache.
+        if ($settings instanceof TrackedSettings && (DB::transactionLevel() > 0 || $settings->sitemapCacheRevision() === null)) {
+            return;
+        }
+
+        parent::put($settings);
     }
 
     /** @param class-string<Settings> $settingsClass */

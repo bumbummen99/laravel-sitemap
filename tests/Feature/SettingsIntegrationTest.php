@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Tests\Feature;
 
+use Illuminate\Cache\Events\WritingKey;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
+use RuntimeException;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Providers\LaravelSitemapServiceProvider;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
@@ -17,6 +20,7 @@ use SkyRaptor\LaravelSitemap\Tests\Fixtures\FixtureSettings;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SettingsEntry;
 use SkyRaptor\LaravelSitemap\Tests\TestCase;
 use Spatie\LaravelSettings\LaravelSettingsServiceProvider;
+use Spatie\LaravelSettings\SettingsContainer;
 use Spatie\LaravelSettings\Support\SettingsCacheFactory;
 use Spatie\Sitemap\SitemapServiceProvider;
 
@@ -35,6 +39,7 @@ class SettingsIntegrationTest extends TestCase
         $settings['cache']['enabled'] = true;
         $settings['cache']['store'] = 'array';
         $app['config']->set('settings', $settings);
+        $app->make(SettingsContainer::class)->clearCache();
         $app['config']->set('cache.default', 'array');
         $app['config']->set('laravel-sitemap', [
             'entries' => [SettingsEntry::class],
@@ -99,6 +104,30 @@ class SettingsIntegrationTest extends TestCase
         $this->app->forgetInstance(FixtureSettings::class);
         $this->assertSame('new', app(FixtureSettings::class)->title);
         Queue::assertPushed(GenerateSitemap::class);
+    }
+
+    public function test_saving_tracked_settings_does_not_depend_on_a_cache_write(): void
+    {
+        Queue::fake([GenerateSitemap::class]);
+        $settings = app(FixtureSettings::class);
+        $this->assertSame('old', $settings->title);
+        Event::listen(WritingKey::class, static function (WritingKey $event): void {
+            if (str_starts_with($event->key, 'settings.')) {
+                throw new RuntimeException('Settings cache cannot accept writes.');
+            }
+        });
+
+        try {
+            $settings->title = 'new';
+            $settings->save();
+        } finally {
+            Event::forget(WritingKey::class);
+        }
+
+        Queue::assertPushed(GenerateSitemap::class);
+        $this->app->forgetInstance(FixtureSettings::class);
+        $this->assertSame('new', app(FixtureSettings::class)->title);
+        $this->assertSame('new', app(SettingsCacheFactory::class)->build()->get(FixtureSettings::class)?->title);
     }
 
     public function test_lost_dispatch_does_not_make_old_settings_cache_valid(): void

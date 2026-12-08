@@ -53,11 +53,6 @@ trait TracksSitemapSettings
         return $this->sitemapCacheRevision;
     }
 
-    public function setSitemapCacheRevision(?string $revision): void
-    {
-        $this->sitemapCacheRevision = $revision;
-    }
-
     public function save(): self
     {
         $repository = static::repository() ?? config('settings.default_repository');

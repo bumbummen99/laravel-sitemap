@@ -187,7 +187,7 @@ public function trackedSettings(): array
 
 Each tracked settings class must implement `SkyRaptor\LaravelSitemap\Contracts\TrackedSettings` and use `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapSettings`. Tracked settings must use Spatie's database repository on Laravel's default database connection.
 
-The optional integration replaces Spatie's settings cache factory and event subscriber so cached tracked settings are checked against committed page revisions. Untracked settings keep the normal cache behavior. If settings caching is enabled, deploy this integration to all web, worker and scheduler processes together: old processes cannot understand the revisioned cache format. Existing unversioned cached tracked settings are ignored.
+When settings caching is enabled, tracked settings are checked against committed page revisions. Saving tracked settings invalidates the cached values without writing to the cache; the next read fills it. Untracked settings keep Spatie's normal cache behavior.
 
 ### Other changes and page caches
 
@@ -195,7 +195,7 @@ For changes that cannot be observed through individual model saves or settings s
 
 An empty list records nothing. To explicitly rebuild every entry, use `SitemapChanges::requestFullRebuild()` or run `php artisan sitemap:generate`.
 
-For application page data cached with tags, `SkyRaptor\LaravelSitemap\Support\PageCache::remember($page, $key, $tags, $callback)` uses a per-page database revision and a one-day TTL. This prevents a delayed stale cache write from becoming the current page cache. It uses the default cache store, which must support tags. It bypasses the cache within database transactions.
+For application page data cached with tags, `SkyRaptor\LaravelSitemap\Support\PageCache::remember($page, $key, $tags, $callback)` isolates values by page, key, and database revision. A delayed write to an old revision cannot become current. It uses a one-day TTL and the default cache store, which must support tags. It bypasses the cache within database transactions.
 
 Media mapping is application-specific: override `usesMedia(int|string $id)` on entries with a modification page and call `SkyRaptor\LaravelSitemap\Facades\LaravelSitemap::mediaChanged($id)` from the application's media event listeners. This is best-effort: file storage and the database cannot commit atomically, so a crash between a file write and its event can be missed. Recovery cannot detect changes that were never recorded.
 
