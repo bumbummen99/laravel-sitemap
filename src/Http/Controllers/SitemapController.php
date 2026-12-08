@@ -6,10 +6,9 @@ namespace SkyRaptor\LaravelSitemap\Http\Controllers;
 
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Cache;
-use RuntimeException;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
-use SkyRaptor\LaravelSitemap\Services\SitemapRenderer;
+use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 
 class SitemapController
 {
@@ -33,17 +32,13 @@ class SitemapController
                 return response($sitemaps, Response::HTTP_OK, ['Content-Type' => 'application/xml']);
             }
 
-            $sitemaps = app(SitemapRenderer::class)->restoreSnapshot();
+            $sitemaps = app(SitemapSnapshotCache::class)->restore();
 
             if ($sitemaps === null) {
                 GenerateSitemap::dispatch()->afterCommit();
 
                 return response('Sitemap is temporarily unavailable.', Response::HTTP_SERVICE_UNAVAILABLE)
                     ->header('Retry-After', '60');
-            }
-
-            if (! $cache->forever(GenerateSitemap::CACHE_KEY, $sitemaps)) {
-                throw new RuntimeException('Failed to restore the sitemap cache.');
             }
 
             if (SitemapRebuild::query()->useWritePdo()

@@ -12,7 +12,12 @@ use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
 
 class SitemapChanges
 {
-    /** @param list<string> $pages */
+    /**
+     * Record page revisions and a durable rebuild request in the caller's transaction, if any.
+     * An empty page list requests a full rebuild.
+     *
+     * @param  list<string>  $pages
+     */
     public static function record(array $pages, ?string $connection = null): void
     {
         $database = DB::connection($connection);

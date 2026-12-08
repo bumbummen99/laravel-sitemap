@@ -14,6 +14,7 @@ use RuntimeException;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Providers\LaravelSitemapServiceProvider;
 use SkyRaptor\LaravelSitemap\Support\RevisionedSettingsCache;
+use SkyRaptor\LaravelSitemap\Support\TrackedSettingsRevision;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\FixtureSettings;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SettingsEntry;
 use SkyRaptor\LaravelSitemap\Tests\TestCase;
@@ -121,5 +122,36 @@ class SettingsIntegrationTest extends TestCase
         $this->assertNull($cache->get(FixtureSettings::class));
         $this->app->forgetInstance(FixtureSettings::class);
         $this->assertSame('new', app(FixtureSettings::class)->title);
+    }
+
+    public function test_page_names_cannot_collide_in_a_settings_revision(): void
+    {
+        $firstPage = new class extends SettingsEntry
+        {
+            public const ?string MODIFICATION_PAGE = 'a';
+        };
+        $secondPage = new class extends SettingsEntry
+        {
+            public const ?string MODIFICATION_PAGE = 'b';
+        };
+        DB::table('sitemap_page_modifications')->insert([
+            ['page' => 'a', 'cache_version' => 1],
+            ['page' => 'b', 'cache_version' => 2],
+        ]);
+        config(['laravel-sitemap.entries' => [$firstPage::class, $secondPage::class]]);
+
+        $multiplePagesRevision = TrackedSettingsRevision::for(FixtureSettings::class);
+
+        $combinedPage = new class extends SettingsEntry
+        {
+            public const ?string MODIFICATION_PAGE = 'a:1|b';
+        };
+        DB::table('sitemap_page_modifications')->insert([
+            'page' => 'a:1|b',
+            'cache_version' => 2,
+        ]);
+        config(['laravel-sitemap.entries' => [$combinedPage::class]]);
+
+        expect(TrackedSettingsRevision::for(FixtureSettings::class))->not->toBe($multiplePagesRevision);
     }
 }

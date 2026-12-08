@@ -125,7 +125,7 @@ class PublishedPostsEntry extends EloquentSitemapEntry
 
 `Sitemapable::toSitemapTag()` may return a URL string, a Spatie `Url`, or an array of either. Use the `Url` methods to add image, video, news, or alternate-language tags. Models that do not implement `Sitemapable` can instead be mapped by overriding `getUrlForModel(Model $model)` on the entry. All entries can override `customizeUrl(Url $url, ?Model $model)` to add tags; `$model` is `null` for fixed URLs.
 
-The optional `stylesheet_url` is applied to sitemap XML and sitemap indexes. `max_tags_per_sitemap` defaults to 50,000 and accepts values from 1 through 50,000. When a sitemap exceeds that limit, `/sitemap.xml` serves an index and numbered children such as `/sitemap_0.xml`; otherwise it serves a regular URL set. Index `lastmod` values use the page modification timestamp for the entries represented in each child sitemap, so removals and unpublishing are reflected without changing the individual URLs' `lastmod`.
+The optional `stylesheet_url` is applied to sitemap XML and sitemap indexes. `max_tags_per_sitemap` defaults to 50,000 and accepts values from 1 through 50,000. When a sitemap exceeds that limit, `/sitemap.xml` serves an index and numbered children such as `/sitemap_0.xml`; otherwise it serves a regular URL set. Index `lastmod` values use the page modification timestamps for entries represented in each child sitemap. Timestamps from entries with no unique URLs are also included in child index dates because removals can shift chunk boundaries; individual URL `lastmod` values remain unchanged.
 
 `MODIFICATION_PAGE` still identifies which page changes should trigger a sitemap rebuild; it does not replace each dynamic URL's per-model `lastmod`. For static entries, pages with a `MODIFICATION_PAGE` use their recorded modification time as `lastmod`. Until one exists, the newest tracked model update or deployment timestamp is used. Set `public const bool UPDATED_ON_DEPLOYMENT = true;` on an entry to include later deployments. An entry without a modification page uses the deployment timestamp and must not track models or settings.
 
@@ -152,7 +152,7 @@ Schedule::command('sitemap:recover')->everyMinute();
 
 Run the scheduler and asynchronous queue workers continuously. Recovery requeues missing or pending work, including a failed post-commit dispatch or exhausted retries. Monitor queue and scheduler errors. Workers must enforce the job's 90-second timeout, and the queue retry or visibility timeout must exceed it.
 
-All web, worker and scheduler processes must share the configured sitemap cache store, a shared default cache store supporting atomic locks, and the default database connection. The sitemap store must also support atomic locks. The default sitemap store is Redis. Page and revision reads must use the primary database, not a lagging replica.
+All web, worker and scheduler processes must share the configured sitemap cache store, a shared default cache store supporting atomic locks, and the default database connection. The sitemap store must also support atomic locks. The default sitemap store is Redis. Page revisions and dynamic entry queries read from the primary database, not a lagging replica, so fresh revisions cannot be paired with stale URL data.
 
 ### Settings integration
 

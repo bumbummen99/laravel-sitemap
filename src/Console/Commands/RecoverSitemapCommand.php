@@ -6,10 +6,9 @@ namespace SkyRaptor\LaravelSitemap\Console\Commands;
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
-use RuntimeException;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
-use SkyRaptor\LaravelSitemap\Services\SitemapRenderer;
+use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 
 class RecoverSitemapCommand extends Command
 {
@@ -24,16 +23,12 @@ class RecoverSitemapCommand extends Command
         $cache = Cache::store(config('laravel-sitemap.cache_store'));
 
         if (! $cache->has(GenerateSitemap::CACHE_KEY)) {
-            $sitemaps = app(SitemapRenderer::class)->restoreSnapshot();
+            $sitemaps = app(SitemapSnapshotCache::class)->restore();
 
             if ($sitemaps === null) {
                 GenerateSitemap::dispatch();
 
                 return self::SUCCESS;
-            }
-
-            if (! $cache->forever(GenerateSitemap::CACHE_KEY, $sitemaps)) {
-                throw new RuntimeException('Failed to restore the sitemap cache.');
             }
         }
 

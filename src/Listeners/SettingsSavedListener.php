@@ -38,6 +38,7 @@ class SettingsSavedListener
             return;
         }
 
+        // Keep the saved values and their revision together until the transaction commits.
         $settings = clone $event->settings;
         $settings->setSitemapCacheRevision(TrackedSettingsRevision::for($settings::class));
         DB::afterCommit(static fn () => $cache->put($settings));

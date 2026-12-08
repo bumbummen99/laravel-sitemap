@@ -25,9 +25,6 @@ use Spatie\LaravelSettings\Support\SettingsCacheFactory;
 
 class LaravelSitemapServiceProvider extends ServiceProvider
 {
-    /**
-     * Register any application services.
-     */
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__.'/../../config/laravel-sitemap.php', 'laravel-sitemap');
@@ -53,9 +50,6 @@ class LaravelSitemapServiceProvider extends ServiceProvider
         $this->app->make(SettingsContainer::class)->registerBindings();
     }
 
-    /**
-     * Bootstrap any application services.
-     */
     public function boot(): void
     {
         $this->loadRoutesFrom(__DIR__.'/../../routes/laravel-sitemap.php');

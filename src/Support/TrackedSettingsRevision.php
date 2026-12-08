@@ -25,9 +25,12 @@ class TrackedSettingsRevision
             ->whereIn('page', $pages)
             ->pluck('cache_version', 'page');
 
-        return implode('|', array_map(
-            fn (string $page): string => $page.':'.($versions[$page] ?? 0),
-            $pages,
-        ));
+        $revision = [];
+
+        foreach ($pages as $page) {
+            $revision[] = [$page, (int) ($versions[$page] ?? 0)];
+        }
+
+        return hash('sha256', json_encode($revision, JSON_THROW_ON_ERROR));
     }
 }

@@ -16,20 +16,14 @@ trait TracksSitemapSettings
 
     public function __get(mixed $name): mixed
     {
-        if ($this->sitemapCacheRevision === null && DB::transactionLevel() === 0
-            && app(SettingsCacheFactory::class)->build(static::repository())->isEnabled()) {
-            $this->sitemapCacheRevision = TrackedSettingsRevision::for(static::class);
-        }
+        $this->sitemapCacheRevision ??= $this->revisionBeforeLoad();
 
         return parent::__get($name);
     }
 
     public function refresh(): self
     {
-        $this->sitemapCacheRevision = DB::transactionLevel() === 0
-            && app(SettingsCacheFactory::class)->build(static::repository())->isEnabled()
-            ? TrackedSettingsRevision::for(static::class)
-            : null;
+        $this->sitemapCacheRevision = $this->revisionBeforeLoad();
 
         parent::refresh();
 
@@ -81,5 +75,15 @@ trait TracksSitemapSettings
 
             return $this;
         });
+    }
+
+    private function revisionBeforeLoad(): ?string
+    {
+        if (DB::transactionLevel() > 0 || ! app(SettingsCacheFactory::class)->build(static::repository())->isEnabled()) {
+            return null;
+        }
+
+        // Capture the revision before reading settings so a delayed load cannot label old values as current.
+        return TrackedSettingsRevision::for(static::class);
     }
 }

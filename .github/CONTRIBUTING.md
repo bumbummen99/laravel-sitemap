@@ -34,6 +34,17 @@ Lint your code:
 composer lint
 ```
 
+## Rebuild lifecycle
+
+- `SitemapChanges::record()` advances the affected page revisions and records a
+  rebuild request in the same database transaction. It dispatches only after commit.
+- `GenerateSitemap` uses page revisions for incremental changes and the full
+  rebuild revision for explicit refreshes. It commits the entry results and
+  ordered manifest only after XML assembly succeeds, then updates the runtime
+  cache. It completes the request only if no newer request arrived.
+- On a cold cache, the HTTP route and recovery command use the published
+  manifest and its stored rendering options, not the current entry configuration.
+
 ## Tests
 
 Run all tests:

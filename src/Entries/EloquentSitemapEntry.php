@@ -37,7 +37,7 @@ abstract class EloquentSitemapEntry extends SitemapEntrySource
     /** @return iterable<Url> */
     public function urls(CarbonInterface $lastDeployment): iterable
     {
-        foreach ($this->query()->lazyById(1000) as $model) {
+        foreach ($this->query()->useWritePdo()->lazyById(1000) as $model) {
             $lastModified = $model->getAttribute('updated_at');
 
             if (! $lastModified instanceof CarbonInterface) {

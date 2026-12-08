@@ -13,6 +13,7 @@ use Spatie\Sitemap\Tags\Url;
 
 abstract class SitemapEntrySource
 {
+    /** Entries sharing a page also share its change revision. */
     public const ?string MODIFICATION_PAGE = null;
 
     public const bool UPDATED_ON_DEPLOYMENT = false;
@@ -32,6 +33,7 @@ abstract class SitemapEntrySource
         return false;
     }
 
+    /** Filter observed model changes. The observer passes `saved` or `deleted`. */
     public function shouldTrackModelChange(Model $model, string $event): bool
     {
         return true;
@@ -75,6 +77,7 @@ abstract class SitemapEntrySource
             $url->setPriority($this->priority);
         }
 
+        // Customizers can replace the tag, but the entry still owns its lastmod.
         return $this->customizeUrl($url, $model)->setLastModificationDate($lastModificationDate);
     }
 
@@ -129,7 +132,11 @@ abstract class SitemapEntrySource
         return $customQueries;
     }
 
-    /** @return list<Builder<covariant Model>> */
+    /**
+     * Override the cold-start timestamp query for a tracked model. Supply at most one query per model.
+     *
+     * @return list<Builder<covariant Model>>
+     */
     protected function trackedModelQueries(): array
     {
         return [];
