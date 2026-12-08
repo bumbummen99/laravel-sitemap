@@ -35,12 +35,12 @@ class SitemapEntryResult extends Model
      * @param  list<string>  $entryKeys
      * @return array<string, self>
      */
-    public static function loadByEntryKey(array $entryKeys): array
+    public static function loadByEntryKey(array $entryKeys, ?string $connection = null): array
     {
         $results = [];
 
         foreach (array_chunk($entryKeys, self::READ_BATCH_SIZE) as $batch) {
-            foreach (self::query()->useWritePdo()->whereKey($batch)->get() as $result) {
+            foreach (self::on($connection)->useWritePdo()->whereKey($batch)->get() as $result) {
                 $results[$result->entry_key] = $result;
             }
         }
@@ -54,9 +54,9 @@ class SitemapEntryResult extends Model
      * @param  list<string>  $entryKeys
      * @return list<RenderedEntry>
      */
-    public static function loadInManifestOrder(array $entryKeys): array
+    public static function loadInManifestOrder(array $entryKeys, ?string $connection = null): array
     {
-        $resultsByKey = self::loadByEntryKey($entryKeys);
+        $resultsByKey = self::loadByEntryKey($entryKeys, $connection);
         $results = [];
 
         foreach ($entryKeys as $entryKey) {

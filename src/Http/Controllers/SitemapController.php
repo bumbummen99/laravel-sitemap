@@ -5,13 +5,14 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Http\Controllers;
 
 use Illuminate\Http\Response;
-use Illuminate\Support\Facades\Cache;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 
 class SitemapController
 {
+    public function __construct(private SitemapSnapshotCache $snapshotCache) {}
+
     public function __invoke(): Response
     {
         return $this->serve('sitemap.xml');
@@ -24,15 +25,14 @@ class SitemapController
 
     private function serve(string $path): Response
     {
-        $cache = Cache::store(config('laravel-sitemap.cache_store'));
-        $sitemaps = $cache->get(GenerateSitemap::CACHE_KEY);
+        $sitemaps = $this->snapshotCache->cached();
 
-        if (! is_array($sitemaps) || ! isset($sitemaps['sitemap.xml'])) {
+        if (! is_array($sitemaps)) {
             if ($path === 'sitemap.xml' && is_string($sitemaps)) {
                 return response($sitemaps, Response::HTTP_OK, ['Content-Type' => 'application/xml']);
             }
 
-            $sitemaps = app(SitemapSnapshotCache::class)->restore();
+            $sitemaps = $this->snapshotCache->restore();
 
             if ($sitemaps === null) {
                 GenerateSitemap::dispatch()->afterCommit();
@@ -41,8 +41,7 @@ class SitemapController
                     ->header('Retry-After', '60');
             }
 
-            if (SitemapRebuild::query()->useWritePdo()
-                ->whereColumn('requested_version', '>', 'completed_version')->exists()) {
+            if (SitemapRebuild::hasPendingRequest()) {
                 GenerateSitemap::dispatch()->afterCommit();
             }
         }

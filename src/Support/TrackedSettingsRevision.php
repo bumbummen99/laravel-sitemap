@@ -20,15 +20,12 @@ class TrackedSettingsRevision
             throw new LogicException("No sitemap pages track settings {$settingsClass}.");
         }
 
-        $versions = PageModification::query()
-            ->useWritePdo()
-            ->whereIn('page', $pages)
-            ->pluck('cache_version', 'page');
+        $versions = PageModification::versionsFor($pages);
 
         $revision = [];
 
         foreach ($pages as $page) {
-            $revision[] = [$page, (int) ($versions[$page] ?? 0)];
+            $revision[] = [$page, $versions[$page] ?? 0];
         }
 
         return hash('sha256', json_encode($revision, JSON_THROW_ON_ERROR));

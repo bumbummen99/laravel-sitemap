@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Tests\Feature;
 
-use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Queue;
-use Illuminate\Support\Facades\Schema;
+use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
+use SkyRaptor\LaravelSitemap\Support\PageCache;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapPostsEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
 use SkyRaptor\LaravelSitemap\Tests\TestCase;
@@ -21,20 +23,62 @@ class ProviderIntegrationTest extends TestCase
         $app['config']->set('cache.default', 'array');
     }
 
-    public function test_the_provider_observes_configured_models(): void
+    protected function setUp(): void
     {
-        (require __DIR__.'/../../database/migrations/2026_01_01_000000_create_sitemap_tables.php')->up();
-        (require __DIR__.'/../../database/migrations/2026_01_01_000001_create_sitemap_entry_results.php')->up();
-        Schema::create('sitemap_test_models', function (Blueprint $table): void {
-            $table->id();
-            $table->boolean('published')->default(true);
-            $table->timestamps();
-        });
+        parent::setUp();
+
+        $this->loadSitemapMigrations();
+        $this->createTestModelsTable();
+    }
+
+    public function test_saving_and_deleting_a_tracked_model_refreshes_the_sitemap(): void
+    {
         Queue::fake([GenerateSitemap::class]);
 
-        SitemapTestModel::query()->create();
+        $model = SitemapTestModel::query()->create(['published' => true]);
+        $url = 'https://example.test/blog/'.$model->getKey();
+        Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
 
-        $this->assertDatabaseHas('sitemap_page_modifications', ['page' => 'posts']);
-        Queue::assertPushed(GenerateSitemap::class);
+        $this->get('/sitemap.xml')->assertOk()->assertSee($url, false);
+
+        Queue::fake([GenerateSitemap::class]);
+        $model->delete();
+        Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
+
+        $this->get('/sitemap.xml')->assertOk()->assertDontSee($url, false);
+    }
+
+    #[DataProvider('modelOperations')]
+    public function test_a_later_model_listener_failure_rolls_back_the_change(bool $delete): void
+    {
+        $model = SitemapTestModel::withoutEvents(fn () => SitemapTestModel::query()->create(['published' => true]));
+        Bus::dispatchNow(new GenerateSitemap);
+        Queue::fake([GenerateSitemap::class]);
+        PageCache::remember('posts', 'posts-page', ['pages'], fn () => 'before');
+
+        $fail = static function (): never {
+            throw new RuntimeException('Model change failed.');
+        };
+
+        if ($delete) {
+            SitemapTestModel::deleted($fail);
+            $change = fn () => $model->delete();
+        } else {
+            SitemapTestModel::saved($fail);
+            $change = fn () => $model->update(['published' => false]);
+        }
+
+        expect($change)->toThrow(RuntimeException::class, 'Model change failed.');
+
+        $this->assertTrue(SitemapTestModel::query()->whereKey($model->getKey())->where('published', true)->exists());
+        $this->assertSame('before', PageCache::remember('posts', 'posts-page', ['pages'], fn () => 'after'));
+        $this->artisan('sitemap:recover')->assertSuccessful();
+        Queue::assertNotPushed(GenerateSitemap::class);
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function modelOperations(): array
+    {
+        return ['save' => [false], 'delete' => [true]];
     }
 }

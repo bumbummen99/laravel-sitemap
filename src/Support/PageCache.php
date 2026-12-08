@@ -29,7 +29,7 @@ class PageCache
 
     public static function key(string $page, string $key): string
     {
-        $version = PageModification::query()->useWritePdo()->whereKey($page)->value('cache_version') ?? 0;
+        $version = PageModification::versionFor($page);
 
         return "{$key}:{$version}";
     }

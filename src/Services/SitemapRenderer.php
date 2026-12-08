@@ -6,12 +6,10 @@ namespace SkyRaptor\LaravelSitemap\Services;
 
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
-use Illuminate\Support\Facades\DB;
 use LogicException;
 use RuntimeException;
 use SkyRaptor\LaravelSitemap\Entries\SitemapEntrySource;
 use SkyRaptor\LaravelSitemap\Models\SitemapEntryResult;
-use SkyRaptor\LaravelSitemap\Models\SitemapSnapshot;
 use SkyRaptor\LaravelSitemap\Support\DeploymentTimestamp;
 use Spatie\Sitemap\Sitemap;
 use Spatie\Sitemap\SitemapIndex;
@@ -147,45 +145,18 @@ class SitemapRenderer
      */
     public function restoreSnapshot(): ?array
     {
-        $snapshot = DB::transaction(fn (): ?array => $this->loadSnapshot());
+        $snapshot = app(SitemapSnapshotStore::class)->loadPublished();
 
         if ($snapshot === null) {
             return null;
         }
 
-        return $this->renderResults($snapshot['results'], $snapshot['options']);
+        return $this->renderResults($snapshot['results'], $this->validateStoredOptions($snapshot['options']));
     }
 
-    /**
-     * Read the manifest and all its results from one database snapshot.
-     *
-     * @return array{
-     *     results: list<RenderedEntry>,
-     *     options: array{max_tags_per_sitemap: int, stylesheet_url: ?string, chunk_url_template: string}
-     * }|null
-     */
-    private function loadSnapshot(): ?array
+    /** @return array{max_tags_per_sitemap: int, stylesheet_url: ?string, chunk_url_template: string} */
+    private function validateStoredOptions(mixed $options): array
     {
-        // Generation takes this lock before changing results, keeping the manifest and rows consistent.
-        $snapshot = SitemapSnapshot::query()->useWritePdo()->lockForUpdate()->find(1);
-
-        if ($snapshot === null) {
-            return null;
-        }
-
-        $entryKeys = json_decode($snapshot->entry_keys, true, flags: JSON_THROW_ON_ERROR);
-        $options = json_decode($snapshot->render_options, true, flags: JSON_THROW_ON_ERROR);
-
-        if (! is_array($entryKeys) || ! array_is_list($entryKeys) || $entryKeys === []) {
-            throw new RuntimeException('The persisted sitemap snapshot has no entry manifest.');
-        }
-
-        foreach ($entryKeys as $entryKey) {
-            if (! is_string($entryKey)) {
-                throw new RuntimeException('The persisted sitemap snapshot has an invalid entry manifest.');
-            }
-        }
-
         $stylesheetUrl = $options['stylesheet_url'] ?? null;
 
         if (! is_array($options)
@@ -199,12 +170,9 @@ class SitemapRenderer
         }
 
         return [
-            'results' => SitemapEntryResult::loadInManifestOrder($entryKeys),
-            'options' => [
-                'max_tags_per_sitemap' => $options['max_tags_per_sitemap'],
-                'stylesheet_url' => $stylesheetUrl,
-                'chunk_url_template' => $options['chunk_url_template'],
-            ],
+            'max_tags_per_sitemap' => $options['max_tags_per_sitemap'],
+            'stylesheet_url' => $stylesheetUrl,
+            'chunk_url_template' => $options['chunk_url_template'],
         ];
     }
 
