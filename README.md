@@ -195,4 +195,10 @@ Please review [our security policy](.github/SECURITY.md) on how to report securi
 
 ## License
 
-Laravel Sitemap is open-sourced software licensed under the [MIT license](LICENSE.md).
+Laravel Sitemap is licensed under [AGPL-3.0-only](LICENSE.md) with a
+[Library Integration Exception](COPYING.EXCEPTION). The exception permits
+independently written applications to use the package under their own license,
+including proprietary terms; the package and its covered modifications remain
+subject to the AGPL.
+
+Skills retain their existing MIT license notices.
