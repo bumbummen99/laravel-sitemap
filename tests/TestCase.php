@@ -12,6 +12,12 @@ use Spatie\Sitemap\SitemapServiceProvider;
 
 abstract class TestCase extends Orchestra
 {
+    protected function defineEnvironment($app): void
+    {
+        // Testbench's default queue is sync; most tests exercise the queued workflow explicitly.
+        $app['config']->set('laravel-sitemap.generation', 'queue');
+    }
+
     protected function getPackageProviders($app): array
     {
         return [

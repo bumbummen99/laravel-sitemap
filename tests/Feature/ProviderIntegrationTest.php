@@ -20,6 +20,7 @@ class ProviderIntegrationTest extends TestCase
 {
     protected function defineEnvironment($app): void
     {
+        parent::defineEnvironment($app);
         $app['config']->set('laravel-sitemap.entries', [SitemapPostsEntry::class]);
         $app['config']->set('laravel-sitemap.cache_store', 'array');
         $app['config']->set('cache.default', 'array');

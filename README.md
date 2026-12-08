@@ -10,7 +10,7 @@
     <a href="https://packagist.org/packages/skyraptor/laravel-sitemap"><img src="https://img.shields.io/packagist/dt/skyraptor/laravel-sitemap.svg?style=flat-square" alt="Total Downloads"></a>
 </p>
 
-Queued sitemap generation with durable change tracking, built on Spatie Laravel Sitemap.
+Incremental sitemap generation with durable change tracking, on a queue worker or on request, built on Spatie Laravel Sitemap.
 
 ## Installation
 
@@ -88,6 +88,7 @@ List entry classes in `config/laravel-sitemap.php`:
 
 ```php
 'entries' => [BlogEntry::class],
+'generation' => 'auto',
 'cache_store' => 'redis',
 'stylesheet_url' => 'https://example.test/sitemap.xsl',
 'max_tags_per_sitemap' => 50000,
@@ -147,7 +148,19 @@ If neither built-in base class fits, implement `SkyRaptor\LaravelSitemap\Contrac
 
 The package serves `/sitemap.xml` from the last successful build. Entry results and the published entry manifest are stored in the database, so a cold runtime cache can restore the previous XML without querying application models. Recorded page changes recompute only entries tied to that page. The first build and `sitemap:generate` recompute every configured entry. Run a full build after changing an entry's class, URL logic, or modification page. Persisted URL data requires database storage proportional to the sitemap output.
 
-If neither the runtime cache nor a persisted snapshot exists yet, the package queues the initial build and returns HTTP 503 with `Retry-After`. Remove any competing route or legacy `public/sitemap.xml`.
+In queue mode, if neither the runtime cache nor a persisted snapshot exists yet, the package queues the initial build and returns HTTP 503 with `Retry-After`. In request mode, the first request builds the sitemap. Remove any competing route or legacy `public/sitemap.xml`.
+
+### Generation modes
+
+Recording a change is always cheap: it stores the page revision and a rebuild request in the same transaction as the change. The `generation` option decides where the rebuild runs:
+
+| Mode | Rebuilds run | Use when |
+| --- | --- | --- |
+| `queue` | On a queue worker, dispatched after the change commits. Warm sitemap reads need no database connection. | Queue workers are available. |
+| `request` | In the next sitemap request (or `sitemap:generate` / `sitemap:recover`). Saves never build. | There is no queue worker. |
+| `auto` (default) | `request` if the default queue connection uses the `sync` driver, otherwise `queue`. | |
+
+Both modes keep the same guarantees. Only stale entries are rendered, so most rebuilds are cheap; the first build and `sitemap:generate` render every entry. In request mode, a sitemap request that finds another build running, or whose build fails, serves the last published sitemap. A failed build is reported to your exception handler and the change stays pending for the next request. Request-mode reads check for pending work with one database query, and a full rebuild must fit within your web request timeout.
 
 ### Deployment and recovery
 
@@ -158,7 +171,7 @@ php artisan sitemap:set-deployment-timestamp
 php artisan sitemap:generate
 ```
 
-Generation is queued, not synchronous. Schedule recovery in the host application:
+In queue mode, `sitemap:generate` queues the build; in request mode it builds immediately. Schedule recovery in the host application:
 
 ```php
 use Illuminate\Support\Facades\Schedule;
@@ -166,9 +179,15 @@ use Illuminate\Support\Facades\Schedule;
 Schedule::command('sitemap:recover')->everyMinute();
 ```
 
-Run the scheduler and asynchronous queue workers continuously. Recovery requeues missing or pending work, including a failed post-commit dispatch or exhausted retries. Monitor queue and scheduler errors. Workers must enforce the job's 90-second timeout, and the queue retry or visibility timeout must exceed it.
+In queue mode, run the scheduler and asynchronous queue workers continuously. Recovery requeues missing or pending work, including a failed post-commit dispatch or exhausted retries. Monitor queue and scheduler errors. Workers must enforce the job's 90-second timeout, and the queue retry or visibility timeout must exceed it. In request mode, recovery builds pending changes directly, so crawlers rarely wait for a rebuild; it is optional but recommended.
 
-All web, worker and scheduler processes must share the configured sitemap cache store, a shared default cache store supporting atomic locks, and the default database connection. The sitemap store must also support atomic locks. The default sitemap store is Redis. Page revisions and dynamic entry queries read from the primary database, not a lagging replica, so fresh revisions cannot be paired with stale URL data.
+All web, worker and scheduler processes must share the configured sitemap cache store, a shared default cache store supporting atomic locks, and the default database connection. The sitemap store must also support atomic locks. The default sitemap store is Redis. The whole sitemap is cached as one value, so the store must accept values as large as your sitemap XML. If the cache rejects the value, cold reads still serve the stored sitemap from the database, but every cold read pays for assembling it. Page revisions and dynamic entry queries read from the primary database, not a lagging replica, so fresh revisions cannot be paired with stale URL data.
+
+### Hosting on Laravel Cloud and Laravel Vapor
+
+**Laravel Cloud:** use queue mode with a managed queue or a queue worker, and enable the scheduler. Keep worker clusters that process sitemap jobs awake rather than sleeping with the app cluster. Flex managed queues expect jobs to finish within 90 seconds, which matches the job timeout; use the Pro class for sitemaps that take longer to build. Point `cache_store` at a Laravel KV (Redis-compatible) store or the `database` cache store.
+
+**Laravel Vapor:** Vapor's default DynamoDB cache limits items to 400 KB, which a sitemap with a few thousand URLs exceeds. Set `cache_store` to an attached Redis cache or the `database` cache store (create Laravel's `cache` and `cache_locks` tables). Use queue mode with SQS and set `queue-timeout` in `vapor.yml` above 90 seconds. API Gateway limits HTTP requests to 30 seconds, so request mode suits only sitemaps that rebuild well within that. Vapor runs the scheduler for you.
 
 ### Settings integration
 

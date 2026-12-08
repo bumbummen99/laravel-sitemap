@@ -6,6 +6,10 @@ return [
 
     'entries' => [],
 
+    // 'queue' rebuilds on a worker; 'request' rebuilds in the next sitemap request;
+    // 'auto' uses 'request' when the default queue connection is sync.
+    'generation' => 'auto',
+
     'cache_store' => 'redis',
 
     'stylesheet_url' => null,

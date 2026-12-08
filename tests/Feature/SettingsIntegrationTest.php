@@ -35,6 +35,7 @@ class SettingsIntegrationTest extends TestCase
 
     protected function defineEnvironment($app): void
     {
+        parent::defineEnvironment($app);
         $settings = require __DIR__.'/../../vendor/spatie/laravel-settings/config/settings.php';
         $settings['settings'] = [FixtureSettings::class];
         $settings['auto_discover_settings'] = [];
@@ -45,6 +46,7 @@ class SettingsIntegrationTest extends TestCase
         $app['config']->set('cache.default', 'array');
         $app['config']->set('laravel-sitemap', [
             'entries' => [SettingsEntry::class],
+            'generation' => 'queue',
             'cache_store' => 'array',
             'settings_integration' => true,
         ]);

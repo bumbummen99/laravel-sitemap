@@ -33,13 +33,15 @@ Use this skill when a Laravel application needs to integrate the Laravel Sitemap
 - For Spatie Settings, explicitly enable `settings_integration` and return the settings classes from `trackedSettings()` on the entry. Those classes implement `SkyRaptor\LaravelSitemap\Contracts\TrackedSettings` and use `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapSettings` to save and record changes in one transaction. Use Spatie's database repository on Laravel's default connection, even with a custom settings property model.
 - For application-specific media events, override `usesMedia()` on entries with a modification page and call `SkyRaptor\LaravelSitemap\Facades\LaravelSitemap::mediaChanged($id)` after the media change.
 
-### 3. Operate the queue
+### 3. Operate generation
 
+- `generation` defaults to `auto`: builds run on a queue worker, or in the next sitemap request when the default queue connection is `sync`. Force `queue` or `request` when needed; request mode needs no worker but each full rebuild must fit in a web request.
 - After deployment run `sitemap:set-deployment-timestamp` and `sitemap:generate`.
-- Schedule `sitemap:recover` every minute and keep queue workers and the scheduler running.
+- Schedule `sitemap:recover` every minute. In queue mode keep queue workers and the scheduler running.
+- The sitemap cache store must accept the whole sitemap XML as one value. On Laravel Vapor, do not use the DynamoDB cache (400 KB item limit); use Redis or the `database` cache store.
 - Share the configured lock-capable cache, default lock-capable cache, and default database among processes. Read page revisions and dynamic entry queries from the primary database, not a lagging replica.
 - Tracked changes recompute only entries associated with their modification page. `sitemap:generate` or `SitemapChanges::requestFullRebuild()` forces all entries to refresh.
-- Generated entry results and the published manifest are durable in the database. A cold runtime cache restores the previous sitemap without querying application models; HTTP 503 is returned only before the first successful build.
+- Generated entry results and the published manifest are durable in the database. A cold runtime cache restores the previous sitemap without querying application models; In queue mode, HTTP 503 is returned only before the first successful build.
 
 ## Rules, References, and Templates
 

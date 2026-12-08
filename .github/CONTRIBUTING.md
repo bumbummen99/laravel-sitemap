@@ -42,8 +42,9 @@ composer lint
    `SitemapChanges::record()` advances those page revisions and records a
    pending rebuild in the same database transaction.
    An empty page list does nothing; `requestFullRebuild()` advances the full
-   rebuild revision. The job is dispatched only after commit.
-2. **Render stale entries.** `GenerateSitemap` takes the generation lock and
+   rebuild revision. In queue mode the `GenerateSitemap` job is dispatched only
+   after commit; in request mode nothing is dispatched (see `GenerationMode`).
+2. **Render stale entries.** `SitemapGenerator` takes the generation lock and
    compares the snapshot's full-rebuild revision and each entry's source
    revision with the current ones. It passes one immutable deployment timestamp
    to the entries it renders. `SitemapRenderer` renders each yielded URL once
@@ -61,7 +62,11 @@ composer lint
    miss, `SitemapSnapshotCache` rechecks the cache before asking the snapshot
    store to restore the XML without querying application models. It can serve
    the committed XML during a build but only warms the cache if it holds the
-   generation lock.
+   generation lock. Warming is best-effort, so a cache that rejects the XML
+   does not fail the read. In request mode, the controller instead asks
+   `SitemapGenerator::generateIfStale()` to build pending changes first,
+   falling back to the last publication while another build runs or if the
+   build fails.
 
 The build only needs the `SitemapEntry` contract. Sources that also track
 model, settings, or media changes implement `TrackedSitemapEntry`; the

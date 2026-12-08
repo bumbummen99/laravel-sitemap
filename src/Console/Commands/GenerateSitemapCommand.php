@@ -5,18 +5,33 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Console\Commands;
 
 use Illuminate\Console\Command;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use SkyRaptor\LaravelSitemap\Enums\GenerationMode;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
+use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 
 class GenerateSitemapCommand extends Command
 {
     protected $signature = 'sitemap:generate';
 
-    protected $description = 'Queue generation of the sitemap.';
+    protected $description = 'Rebuild every sitemap entry.';
 
-    public function handle(): int
+    public function handle(SitemapGenerator $generator): int
     {
         SitemapChanges::requestFullRebuild();
-        $this->info('Sitemap generation queued.');
+
+        if (GenerationMode::fromConfiguration() === GenerationMode::Queue) {
+            $this->info('Sitemap generation queued.');
+
+            return self::SUCCESS;
+        }
+
+        try {
+            $generator->generate();
+            $this->info('Sitemap generated.');
+        } catch (LockTimeoutException) {
+            $this->info('Another build is running; the next sitemap request completes the rebuild.');
+        }
 
         return self::SUCCESS;
     }

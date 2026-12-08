@@ -10,6 +10,7 @@ use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
+use Throwable;
 
 class SitemapSnapshotCache
 {
@@ -81,7 +82,7 @@ class SitemapSnapshotCache
 
             // With an active build, serve the snapshot without replacing the cache.
             if ($canPublish && $sitemaps !== null) {
-                $this->publish($sitemaps);
+                $this->warm($sitemaps);
             }
 
             return $sitemaps;
@@ -89,6 +90,20 @@ class SitemapSnapshotCache
             if ($canPublish) {
                 $lock->release();
             }
+        }
+    }
+
+    /**
+     * Warming is only an optimization: the stored snapshot is served even if the cache rejects it.
+     *
+     * @param  array<string, string>  $sitemaps
+     */
+    private function warm(array $sitemaps): void
+    {
+        try {
+            $this->publish($sitemaps);
+        } catch (Throwable $exception) {
+            report($exception);
         }
     }
 

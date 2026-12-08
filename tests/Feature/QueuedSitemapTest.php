@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\View;
@@ -557,6 +558,27 @@ it('retries every entry after a full rebuild fails during assembly', function ()
 
     expect(DB::table('sitemap_snapshots')->value('full_version'))->toBe(1)
         ->and($renders)->toBe(3);
+});
+
+it('serves the stored sitemap on a cold read when the cache rejects it', function (): void {
+    Exceptions::fake();
+    Bus::dispatchNow(new GenerateSitemap);
+    $published = $this->get('/sitemap.xml')->assertOk()->getContent();
+    Cache::store('sitemap')->forget(SitemapSnapshotCache::CACHE_KEY);
+
+    Event::listen(WritingKey::class, static function (WritingKey $event): void {
+        if ($event->storeName === 'sitemap' && $event->key === SitemapSnapshotCache::CACHE_KEY) {
+            throw new RuntimeException('The item is too large for the cache.');
+        }
+    });
+
+    try {
+        $this->get('/sitemap.xml')->assertOk()->assertContent($published);
+    } finally {
+        Event::forget(WritingKey::class);
+    }
+
+    Exceptions::assertReported(RuntimeException::class);
 });
 
 it('retries a failed cache publication using the committed entry results', function (): void {
