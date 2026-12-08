@@ -41,7 +41,7 @@ php artisan vendor:publish --tag="laravel-sitemap-migrations"
 php artisan migrate
 ```
 
-For an existing application already using the `sitemap_page_modifications` and `sitemap_rebuilds` tables, retain its existing migrations rather than creating those tables twice. The page-modification table must include `cache_version`.
+For an existing application already using the `sitemap_page_modifications` and `sitemap_rebuilds` tables, retain its existing migrations rather than creating those tables twice. Publish and run the new additive migration as well; it adds `full_version` and the durable entry-result and snapshot tables.
 
 ## Usage
 
@@ -129,7 +129,9 @@ The optional `stylesheet_url` is applied to sitemap XML and sitemap indexes. `ma
 
 `MODIFICATION_PAGE` still identifies which page changes should trigger a sitemap rebuild; it does not replace each dynamic URL's per-model `lastmod`. For static entries, pages with a `MODIFICATION_PAGE` use their recorded modification time as `lastmod`. Until one exists, the newest tracked model update or deployment timestamp is used. Set `public const bool UPDATED_ON_DEPLOYMENT = true;` on an entry to include later deployments. An entry without a modification page uses the deployment timestamp and must not track models or settings.
 
-The package serves `/sitemap.xml` from the last successful build. If the cache is missing, it queues a build and returns HTTP 503 with `Retry-After`. Remove any competing route or legacy `public/sitemap.xml`.
+The package serves `/sitemap.xml` from the last successful build. Entry results and the published entry manifest are stored in the database, so a cold runtime cache can restore the previous XML without querying application models. Changes tracked to a `MODIFICATION_PAGE` recompute only entries tied to that page; the rendered sitemap is then assembled from the updated and persisted entry results. The first build and `sitemap:generate` recompute every configured entry. Persisted URL data requires database storage proportional to the sitemap output.
+
+If neither the runtime cache nor a persisted snapshot exists yet, the package queues the initial build and returns HTTP 503 with `Retry-After`. Remove any competing route or legacy `public/sitemap.xml`.
 
 ### Deployment and recovery
 

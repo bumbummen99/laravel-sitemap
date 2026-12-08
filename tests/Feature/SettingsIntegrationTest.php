@@ -49,6 +49,7 @@ class SettingsIntegrationTest extends TestCase
         parent::setUp();
 
         (require __DIR__.'/../../database/migrations/2026_01_01_000000_create_sitemap_tables.php')->up();
+        (require __DIR__.'/../../database/migrations/2026_01_01_000001_create_sitemap_entry_results.php')->up();
         Schema::create('settings', function (Blueprint $table): void {
             $table->id();
             $table->string('group');

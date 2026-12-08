@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
+use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Observers\SitemapObserver;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
@@ -29,6 +30,7 @@ beforeEach(function (): void {
     ]);
 
     (require __DIR__.'/../../database/migrations/2026_01_01_000000_create_sitemap_tables.php')->up();
+    (require __DIR__.'/../../database/migrations/2026_01_01_000001_create_sitemap_entry_results.php')->up();
     Schema::create('sitemap_test_models', function (Blueprint $table): void {
         $table->id();
         $table->boolean('published')->default(true);
@@ -87,6 +89,119 @@ it('renders each matching model as an individual sitemap URL', function (): void
         ->toContain('sitemap.xsl', 'fr.example.test/blog/1', 'images/1.jpg', 'videos/1.jpg');
     expect($sitemaps['sitemap.xml'])->toContain('<video:video>');
     expect($sitemaps['sitemap.xml'])->not->toContain('https://example.test/blog/3');
+});
+
+it('restores a cold runtime cache from persisted results without querying models', function (): void {
+    config(['laravel-sitemap.entries' => [SitemapPostsEntry::class]]);
+    DB::table('sitemap_test_models')->insert([
+        'published' => true,
+        'created_at' => '2026-01-01 00:00:00',
+        'updated_at' => '2026-01-02 00:00:00',
+    ]);
+
+    (new GenerateSitemap)->handle();
+    $previousSitemap = Cache::store('array')->get(GenerateSitemap::CACHE_KEY)['sitemap.xml'];
+    Cache::store('array')->forget(GenerateSitemap::CACHE_KEY);
+    $modelQueries = 0;
+    DB::listen(function ($query) use (&$modelQueries): void {
+        if (str_starts_with(strtolower(ltrim($query->sql)), 'select')
+            && str_contains(strtolower($query->sql), 'sitemap_test_models')) {
+            $modelQueries++;
+        }
+    });
+
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/blog/1', false);
+
+    expect(Cache::store('array')->get(GenerateSitemap::CACHE_KEY)['sitemap.xml'])->toBe($previousSitemap)
+        ->and($modelQueries)->toBe(0);
+});
+
+it('restores the original sitemap layout and stylesheet from a cold cache', function (): void {
+    config([
+        'laravel-sitemap.entries' => [SitemapPostsEntry::class],
+        'laravel-sitemap.max_tags_per_sitemap' => 2,
+        'laravel-sitemap.stylesheet_url' => 'https://example.test/old-sitemap.xsl',
+    ]);
+    DB::table('sitemap_test_models')->insert([
+        ['published' => true, 'created_at' => '2026-01-01 00:00:00', 'updated_at' => '2026-01-02 00:00:00'],
+        ['published' => true, 'created_at' => '2026-01-01 00:00:00', 'updated_at' => '2026-01-03 00:00:00'],
+        ['published' => true, 'created_at' => '2026-01-01 00:00:00', 'updated_at' => '2026-01-04 00:00:00'],
+    ]);
+
+    (new GenerateSitemap)->handle();
+    $previousSitemaps = Cache::store('array')->get(GenerateSitemap::CACHE_KEY);
+    Cache::store('array')->forget(GenerateSitemap::CACHE_KEY);
+    config([
+        'laravel-sitemap.max_tags_per_sitemap' => 50000,
+        'laravel-sitemap.stylesheet_url' => null,
+    ]);
+
+    $this->get('/sitemap.xml')->assertOk();
+
+    expect(Cache::store('array')->get(GenerateSitemap::CACHE_KEY))->toBe($previousSitemaps);
+});
+
+it('recomputes only entries whose tracked page changed', function (): void {
+    $staticEntry = new class extends SitemapEntry
+    {
+        public function getUrl(): string
+        {
+            return 'https://example.test/static';
+        }
+    };
+    config(['laravel-sitemap.entries' => [SitemapPostsEntry::class, $staticEntry::class]]);
+    DB::table('sitemap_test_models')->insert([
+        'published' => true,
+        'created_at' => '2026-01-01 00:00:00',
+        'updated_at' => '2026-01-02 00:00:00',
+    ]);
+
+    (new GenerateSitemap)->handle();
+
+    Queue::fake([GenerateSitemap::class]);
+    SitemapTestModel::observe(SitemapObserver::class);
+    $model = SitemapTestModel::query()->findOrFail(1);
+    $model->published = false;
+    $model->save();
+    $modelQueries = 0;
+    DB::listen(function ($query) use (&$modelQueries): void {
+        if (str_starts_with(strtolower(ltrim($query->sql)), 'select')
+            && str_contains(strtolower($query->sql), 'sitemap_test_models')) {
+            $modelQueries++;
+        }
+    });
+
+    (new GenerateSitemap)->handle();
+
+    $sitemap = Cache::store('array')->get(GenerateSitemap::CACHE_KEY)['sitemap.xml'];
+    expect($modelQueries)->toBe(1)
+        ->and($sitemap)->toContain('https://example.test/static')
+        ->and($sitemap)->not->toContain('https://example.test/blog/1');
+});
+
+it('recomputes every entry when a full generation is requested', function (): void {
+    config(['laravel-sitemap.entries' => [SitemapPostsEntry::class]]);
+    DB::table('sitemap_test_models')->insert([
+        'published' => true,
+        'created_at' => '2026-01-01 00:00:00',
+        'updated_at' => '2026-01-02 00:00:00',
+    ]);
+
+    (new GenerateSitemap)->handle();
+    Queue::fake([GenerateSitemap::class]);
+    SitemapChanges::record([]);
+    $modelQueries = 0;
+    DB::listen(function ($query) use (&$modelQueries): void {
+        if (str_starts_with(strtolower(ltrim($query->sql)), 'select')
+            && str_contains(strtolower($query->sql), 'sitemap_test_models')) {
+            $modelQueries++;
+        }
+    });
+
+    (new GenerateSitemap)->handle();
+
+    expect($modelQueries)->toBe(2);
+    $this->assertDatabaseHas('sitemap_rebuilds', ['id' => 1, 'full_version' => 1]);
 });
 
 it('allows entries to add Spatie URL tags', function (): void {

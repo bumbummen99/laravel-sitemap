@@ -27,11 +27,16 @@ class SitemapChanges
             }
 
             SitemapRebuild::on($database->getName())->upsert(
-                [['id' => 1, 'requested_version' => 0, 'completed_version' => 0]],
+                [['id' => 1, 'requested_version' => 0, 'completed_version' => 0, 'full_version' => 0]],
                 ['id'],
                 ['id'],
             );
             SitemapRebuild::on($database->getName())->whereKey(1)->increment('requested_version');
+
+            if ($pages === []) {
+                SitemapRebuild::on($database->getName())->whereKey(1)->increment('full_version');
+            }
+
             $database->afterCommit(static fn () => GenerateSitemap::dispatch());
         });
     }

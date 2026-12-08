@@ -37,7 +37,8 @@ Use this skill when a Laravel application needs to integrate the Laravel Sitemap
 - After deployment run `sitemap:set-deployment-timestamp` and `sitemap:generate`.
 - Schedule `sitemap:recover` every minute and keep queue workers and the scheduler running.
 - Share the configured lock-capable cache, default lock-capable cache, and default database among processes. Read revisions from the primary database.
-- `/sitemap.xml` returns the last generated XML or HTTP 503 and queues generation when missing.
+- Tracked changes recompute only entries associated with their modification page. `sitemap:generate` forces all entries to refresh.
+- Generated entry results and the published manifest are durable in the database. A cold runtime cache restores the previous sitemap without querying application models; HTTP 503 is returned only before the first successful build.
 
 ## Rules, References, and Templates
 

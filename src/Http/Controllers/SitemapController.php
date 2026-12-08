@@ -6,7 +6,10 @@ namespace SkyRaptor\LaravelSitemap\Http\Controllers;
 
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Cache;
+use RuntimeException;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
+use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
+use SkyRaptor\LaravelSitemap\Services\SitemapRenderer;
 
 class SitemapController
 {
@@ -22,23 +25,37 @@ class SitemapController
 
     private function serve(string $path): Response
     {
-        $sitemaps = Cache::store(config('laravel-sitemap.cache_store'))->get(GenerateSitemap::CACHE_KEY);
+        $cache = Cache::store(config('laravel-sitemap.cache_store'));
+        $sitemaps = $cache->get(GenerateSitemap::CACHE_KEY);
 
-        if ($sitemaps === null || (is_array($sitemaps) && ! isset($sitemaps['sitemap.xml']))) {
-            GenerateSitemap::dispatch()->afterCommit();
+        if (! is_array($sitemaps) || ! isset($sitemaps['sitemap.xml'])) {
+            if ($path === 'sitemap.xml' && is_string($sitemaps)) {
+                return response($sitemaps, Response::HTTP_OK, ['Content-Type' => 'application/xml']);
+            }
 
-            return response('Sitemap is temporarily unavailable.', Response::HTTP_SERVICE_UNAVAILABLE)
-                ->header('Retry-After', '60');
+            $sitemaps = app(SitemapRenderer::class)->restoreSnapshot();
+
+            if ($sitemaps === null) {
+                GenerateSitemap::dispatch()->afterCommit();
+
+                return response('Sitemap is temporarily unavailable.', Response::HTTP_SERVICE_UNAVAILABLE)
+                    ->header('Retry-After', '60');
+            }
+
+            if (! $cache->forever(GenerateSitemap::CACHE_KEY, $sitemaps)) {
+                throw new RuntimeException('Failed to restore the sitemap cache.');
+            }
+
+            if (SitemapRebuild::query()->useWritePdo()
+                ->whereColumn('requested_version', '>', 'completed_version')->exists()) {
+                GenerateSitemap::dispatch()->afterCommit();
+            }
         }
 
-        $sitemap = is_array($sitemaps)
-            ? ($sitemaps[$path] ?? null)
-            : ($path === 'sitemap.xml' && is_string($sitemaps) ? $sitemaps : null);
-
-        if ($sitemap === null) {
+        if (! isset($sitemaps[$path])) {
             return response('', Response::HTTP_NOT_FOUND);
         }
 
-        return response($sitemap, Response::HTTP_OK, ['Content-Type' => 'application/xml']);
+        return response($sitemaps[$path], Response::HTTP_OK, ['Content-Type' => 'application/xml']);
     }
 }

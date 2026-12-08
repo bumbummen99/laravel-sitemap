@@ -24,6 +24,7 @@ class ProviderIntegrationTest extends TestCase
     public function test_the_provider_observes_configured_models(): void
     {
         (require __DIR__.'/../../database/migrations/2026_01_01_000000_create_sitemap_tables.php')->up();
+        (require __DIR__.'/../../database/migrations/2026_01_01_000001_create_sitemap_entry_results.php')->up();
         Schema::create('sitemap_test_models', function (Blueprint $table): void {
             $table->id();
             $table->boolean('published')->default(true);
