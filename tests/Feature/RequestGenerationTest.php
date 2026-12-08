@@ -3,7 +3,9 @@
 declare(strict_types=1);
 
 use Illuminate\Contracts\Cache\LockProvider;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Queue;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
@@ -102,6 +104,24 @@ it('reports a failed build and serves the last published sitemap until a later r
 
     $setUrl('https://example.test/current');
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/current', false);
+});
+
+it('serves the cached sitemap if the database is unavailable in request mode', function (): void {
+    Exceptions::fake();
+    $published = $this->get('/sitemap.xml')->assertOk()->getContent();
+    Event::listen(QueryExecuted::class, static function (QueryExecuted $event): void {
+        if (str_contains($event->sql, 'sitemap_rebuilds')) {
+            throw new RuntimeException('The database is unavailable.');
+        }
+    });
+
+    try {
+        $this->get('/sitemap.xml')->assertOk()->assertContent($published);
+    } finally {
+        Event::forget(QueryExecuted::class);
+    }
+
+    Exceptions::assertReported(fn (RuntimeException $exception): bool => $exception->getMessage() === 'The database is unavailable.');
 });
 
 it('builds directly from the generate and recover commands', function (): void {

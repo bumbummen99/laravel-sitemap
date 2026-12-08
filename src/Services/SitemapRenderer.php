@@ -48,23 +48,29 @@ class SitemapRenderer
     public function assemble(array $entries, SitemapRenderOptions $options): array
     {
         $maxTagsPerSitemap = $options->maxTagsPerSitemap;
+        $maxBytesPerSitemap = $options->maxBytesPerSitemap;
         $stylesheetUrl = $options->stylesheetUrl;
         ['fragments' => $urls, 'unrepresentedEntryModifiedAt' => $unrepresentedEntryModifiedAt] = $this->uniqueUrlFragments($entries);
-        $urlCount = count($urls);
+        $emptyUrlSet = $this->renderUrlSet([], $stylesheetUrl);
 
-        if ($urlCount <= $maxTagsPerSitemap) {
-            return ['sitemap.xml' => $this->renderUrlSet(array_column($urls, 'xml'), $stylesheetUrl)];
+        if (strlen($emptyUrlSet) > $maxBytesPerSitemap) {
+            throw new LogicException('The sitemap XML wrapper exceeds the configured byte limit.');
+        }
+
+        $chunks = $this->splitIntoChunks($urls, $maxTagsPerSitemap, $maxBytesPerSitemap, strlen($emptyUrlSet));
+
+        if (count($chunks) <= 1) {
+            return ['sitemap.xml' => $this->renderUrlSet(array_column($chunks[0] ?? [], 'xml'), $stylesheetUrl)];
         }
 
         $sitemaps = [];
         $sitemapIndex = SitemapIndex::create();
 
-        for ($offset = 0, $chunkIndex = 0; $offset < $urlCount; $offset += $maxTagsPerSitemap, $chunkIndex++) {
+        foreach ($chunks as $chunkIndex => $chunk) {
             if ($chunkIndex >= SitemapRenderOptions::MAX_SITEMAP_ITEMS) {
                 throw new LogicException('A sitemap index cannot contain more than 50000 child sitemaps.');
             }
 
-            $chunk = array_slice($urls, $offset, $maxTagsPerSitemap);
             $sitemaps["sitemap_{$chunkIndex}.xml"] = $this->renderUrlSet(
                 array_column($chunk, 'xml'),
                 $stylesheetUrl,
@@ -86,9 +92,49 @@ class SitemapRenderer
             );
         }
 
-        $sitemaps['sitemap.xml'] = $this->addStylesheet($sitemapIndex->render(), $stylesheetUrl);
+        $index = $this->addStylesheet($sitemapIndex->render(), $stylesheetUrl);
+
+        if (strlen($index) > $maxBytesPerSitemap) {
+            throw new LogicException('The sitemap index exceeds the configured byte limit.');
+        }
+
+        $sitemaps['sitemap.xml'] = $index;
 
         return $sitemaps;
+    }
+
+    /**
+     * @param  list<array{xml: string, entryModifiedAt: CarbonImmutable}>  $fragments
+     * @return list<list<array{xml: string, entryModifiedAt: CarbonImmutable}>>
+     */
+    private function splitIntoChunks(array $fragments, int $maxTags, int $maxBytes, int $wrapperBytes): array
+    {
+        $chunks = [];
+        $chunk = [];
+        $chunkBytes = $wrapperBytes;
+
+        foreach ($fragments as $fragment) {
+            $fragmentBytes = strlen($fragment['xml']);
+
+            if ($wrapperBytes + $fragmentBytes > $maxBytes) {
+                throw new LogicException('A sitemap URL fragment exceeds the configured byte limit.');
+            }
+
+            if ($chunk !== [] && (count($chunk) >= $maxTags || $chunkBytes + $fragmentBytes > $maxBytes)) {
+                $chunks[] = $chunk;
+                $chunk = [];
+                $chunkBytes = $wrapperBytes;
+            }
+
+            $chunk[] = $fragment;
+            $chunkBytes += $fragmentBytes;
+        }
+
+        if ($chunk !== []) {
+            $chunks[] = $chunk;
+        }
+
+        return $chunks;
     }
 
     /**

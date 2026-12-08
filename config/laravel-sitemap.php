@@ -16,6 +16,8 @@ return [
 
     'max_tags_per_sitemap' => 50000,
 
+    'max_bytes_per_sitemap' => 50_000_000,
+
     'settings_integration' => false,
 
 ];

@@ -7,6 +7,7 @@ namespace SkyRaptor\LaravelSitemap\Services;
 use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
 use SkyRaptor\LaravelSitemap\Models\SitemapEntryResult;
+use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
 use SkyRaptor\LaravelSitemap\Models\SitemapSnapshot;
 
 /** @phpstan-import-type EntryResultRow from SitemapEntryResult */
@@ -45,21 +46,27 @@ class SitemapSnapshotStore
     }
 
     /**
-     * Store changed entries and the new manifest, but only if the complete sitemap assembles.
+     * Store changed entries and the new manifest if this request is still current.
      *
      * @param  list<string>  $entryKeys
      * @param  list<EntryResultRow>  $changedResults
-     * @return array<string, string> XML files keyed by filename.
      */
     public function commitBuild(
         array $entryKeys,
         SitemapRenderOptions $options,
         int $fullVersion,
+        int $requestedVersion,
         array $changedResults,
-    ): array {
+    ): bool {
         $connection = $this->database->connection();
 
-        return $connection->transaction(function () use ($connection, $entryKeys, $options, $fullVersion, $changedResults): array {
+        return $connection->transaction(function () use ($connection, $entryKeys, $options, $fullVersion, $requestedVersion, $changedResults): bool {
+            $rebuild = SitemapRebuild::lockCurrent($connection);
+
+            if ($rebuild->requested_version !== $requestedVersion) {
+                return false;
+            }
+
             $published = $this->lockSnapshot($connection);
             $snapshot = SitemapSnapshot::row($entryKeys, $options, $fullVersion);
 
@@ -81,11 +88,7 @@ class SitemapSnapshotStore
                 ['entry_keys', 'render_options', 'full_version'],
             );
 
-            // An assembly failure rolls back this transaction and keeps the previous publication.
-            return $this->renderer->assemble(
-                SitemapEntryResult::renderedInOrder($entryKeys, $connection->getNameWithReadWriteType()),
-                $options,
-            );
+            return true;
         });
     }
 

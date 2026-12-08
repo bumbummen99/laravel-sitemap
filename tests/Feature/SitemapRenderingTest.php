@@ -90,3 +90,60 @@ it('rejects a sitemap size limit outside the protocol maximum', function (): voi
     expect(fn () => SitemapRenderOptions::fromConfiguration())
         ->toThrow(LogicException::class, 'between 1 and 50000');
 });
+
+it('splits sitemap files to stay within the protocol byte limit', function (): void {
+    config(['laravel-sitemap.max_bytes_per_sitemap' => 1024]);
+
+    $entry = new class implements SitemapEntryContract
+    {
+        public function modificationPage(): ?string
+        {
+            return null;
+        }
+
+        public function getLastModificationDate(CarbonInterface $lastDeployment): CarbonInterface
+        {
+            return $lastDeployment;
+        }
+
+        public function urls(CarbonInterface $lastDeployment): iterable
+        {
+            for ($index = 0; $index < 5; $index++) {
+                yield Url::create('https://example.test/'.str_repeat((string) $index, 400));
+            }
+        }
+    };
+
+    $files = renderSitemapEntry($entry);
+
+    expect(count($files))->toBeGreaterThan(2);
+
+    foreach ($files as $xml) {
+        expect(strlen($xml))->toBeLessThanOrEqual(1024);
+    }
+});
+
+it('rejects a single URL fragment that cannot fit in a sitemap file', function (): void {
+    config(['laravel-sitemap.max_bytes_per_sitemap' => 1024]);
+
+    $entry = new class implements SitemapEntryContract
+    {
+        public function modificationPage(): ?string
+        {
+            return null;
+        }
+
+        public function getLastModificationDate(CarbonInterface $lastDeployment): CarbonInterface
+        {
+            return $lastDeployment;
+        }
+
+        public function urls(CarbonInterface $lastDeployment): iterable
+        {
+            yield Url::create('https://example.test/'.str_repeat('x', 2000));
+        }
+    };
+
+    expect(fn () => renderSitemapEntry($entry))
+        ->toThrow(LogicException::class, 'A sitemap URL fragment exceeds the configured byte limit.');
+});

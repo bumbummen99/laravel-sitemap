@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Services;
 
 use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Database\DatabaseManager;
 use LogicException;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Models\PageModification;
@@ -21,35 +22,55 @@ class SitemapGenerator
         private readonly SitemapRenderer $renderer,
         private readonly SitemapSnapshotStore $snapshots,
         private readonly SitemapSnapshotCache $cache,
+        private readonly DatabaseManager $database,
     ) {}
 
     /**
      * Render stale entries, then commit and publish the sitemap.
      *
-     * @return array<string, string> XML files keyed by filename.
+     * @return array<string, string>|null XML files, or null if a newer request superseded this build.
      *
      * @throws LockTimeoutException While another build is running.
      */
-    public function generate(): array
+    public function generate(): ?array
     {
-        return $this->cache->generationLock()->block(1, function (): array {
+        return $this->cache->generationLock()->block(1, function (): ?array {
             // Capture the request first: changes recorded during this build stay pending for the next one.
             $rebuild = SitemapRebuild::current();
             $options = SitemapRenderOptions::fromConfiguration();
             $entries = $this->entriesByKey($this->sitemap->entries());
             $renderAll = $this->snapshots->publishedFullVersion() !== $rebuild->full_version;
+            $entryKeys = array_keys($entries);
+            $changedResults = $this->renderOutdatedEntries($entries, $renderAll);
+            $renderedEntries = SitemapEntryResult::renderedInOrder(
+                $entryKeys,
+                $this->database->connection()->getNameWithReadWriteType(),
+                $changedResults,
+            );
+            $files = $this->renderer->assemble($renderedEntries, $options);
 
-            $files = $this->snapshots->commitBuild(
-                array_keys($entries),
+            if (! $this->snapshots->commitBuild(
+                $entryKeys,
                 $options,
                 $rebuild->full_version,
-                $this->renderOutdatedEntries($entries, $renderAll),
-            );
+                $rebuild->requested_version,
+                $changedResults,
+            )) {
+                return null;
+            }
 
-            $this->cache->publish($files);
-            $rebuild->complete();
+            return $this->database->connection()->transaction(function () use ($rebuild, $files): ?array {
+                $current = SitemapRebuild::lockCurrent($this->database->connection());
 
-            return $files;
+                if ($current->requested_version !== $rebuild->requested_version) {
+                    return null;
+                }
+
+                $this->cache->publish($files);
+                $current->complete();
+
+                return $files;
+            });
         });
     }
 
@@ -61,12 +82,26 @@ class SitemapGenerator
      */
     public function generateIfStale(): ?array
     {
-        if (! SitemapRebuild::hasPendingRequest() && ($cached = $this->cache->cached()) !== null) {
+        $cached = $this->cache->cached();
+
+        try {
+            $hasPendingRequest = SitemapRebuild::hasPendingRequest();
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return $cached;
+        }
+
+        if (! $hasPendingRequest && $cached !== null) {
             return $cached;
         }
 
         try {
-            return $this->generate();
+            $files = $this->generate();
+
+            if ($files !== null) {
+                return $files;
+            }
         } catch (LockTimeoutException) {
             // Another request is already rebuilding.
         } catch (Throwable $exception) {

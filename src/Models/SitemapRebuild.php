@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Models;
 
+use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 
 /**
@@ -46,6 +47,19 @@ class SitemapRebuild extends Model
     public static function current(): self
     {
         return self::query()->useWritePdo()->find(self::ID) ?? new self;
+    }
+
+    /** Ensure and lock the state row while a snapshot is committed or published. */
+    public static function lockCurrent(Connection $connection): self
+    {
+        $query = self::on($connection->getNameWithReadWriteType());
+        $query->upsert(
+            [['id' => self::ID, 'requested_version' => 0, 'completed_version' => 0, 'full_version' => 0]],
+            ['id'],
+            ['id'],
+        );
+
+        return $query->useWritePdo()->lockForUpdate()->findOrFail(self::ID);
     }
 
     public static function hasPendingRequest(): bool

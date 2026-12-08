@@ -61,14 +61,30 @@ class SitemapEntryResult extends Model
      * Load rendered entries in manifest order, which also decides which duplicate URL wins.
      *
      * @param  list<string>  $entryKeys
+     * @param  list<EntryResultRow>  $changedResults
      * @return list<RenderedEntry>
      */
-    public static function renderedInOrder(array $entryKeys, string $connection): array
+    public static function renderedInOrder(array $entryKeys, string $connection, array $changedResults = []): array
     {
         $resultsByKey = self::loadByEntryKey($entryKeys, $connection, ['entry_key', 'last_modified_at', 'url_data']);
+        $changedEntries = [];
+
+        foreach ($changedResults as $result) {
+            $changedEntries[$result['entry_key']] = RenderedEntry::fromStorage(
+                $result['last_modified_at'],
+                $result['url_data'],
+            );
+        }
+
         $entries = [];
 
         foreach ($entryKeys as $entryKey) {
+            if (isset($changedEntries[$entryKey])) {
+                $entries[] = $changedEntries[$entryKey];
+
+                continue;
+            }
+
             $result = $resultsByKey[$entryKey] ?? throw new RuntimeException(
                 "The sitemap snapshot references missing entry {$entryKey}.",
             );

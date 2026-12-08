@@ -21,6 +21,7 @@ use Illuminate\Support\Facades\View;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Entries\EloquentSitemapEntry;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
+use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
@@ -957,7 +958,7 @@ it('keeps cached values for different pages separate even when revisions match',
 
 it('keeps a concurrent change pending when a generation finishes', function (): void {
     Queue::fake([GenerateSitemap::class]);
-    $changeDuringBuild = true;
+    $changeDuringBuild = false;
     $entry = new CallbackSitemapEntry(function () use (&$changeDuringBuild): string {
         if ($changeDuringBuild) {
             $changeDuringBuild = false;
@@ -971,9 +972,14 @@ it('keeps a concurrent change pending when a generation finishes', function (): 
     app()->instance($entry::class, $entry);
     config(['laravel-sitemap.entries' => [$entry::class]]);
 
+    Bus::dispatchNow(new GenerateSitemap);
+    $published = $this->get('/sitemap.xml')->assertOk()->getContent();
+    $changeDuringBuild = true;
     SitemapChanges::record([$entry->modificationPage()]);
     Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
-    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/previous', false);
+    $this->get('/sitemap.xml')->assertOk()->assertContent($published)
+        ->assertDontSee('https://example.test/previous', false);
+    expect(SitemapRebuild::hasPendingRequest())->toBeTrue();
 
     Queue::fake([GenerateSitemap::class]);
     $this->artisan('sitemap:recover')->assertSuccessful();
@@ -981,6 +987,38 @@ it('keeps a concurrent change pending when a generation finishes', function (): 
 
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/current', false)
         ->assertDontSee('https://example.test/previous', false);
+});
+
+it('does not let a build with an expired lock overwrite a newer publication', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $firstRender = true;
+    $entry = new CallbackSitemapEntry(function () use (&$firstRender): string {
+        if ($firstRender) {
+            $firstRender = false;
+            SitemapChanges::record(['callback']);
+
+            $store = Cache::store('sitemap')->getStore();
+            assert($store instanceof LockProvider);
+            $store->lock(SitemapSnapshotCache::LOCK_KEY, SitemapSnapshotCache::LOCK_TTL_SECONDS)->forceRelease();
+            Bus::dispatchNow(new GenerateSitemap);
+
+            return 'https://example.test/previous';
+        }
+
+        return 'https://example.test/current';
+    });
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+
+    SitemapChanges::record([$entry->modificationPage()]);
+    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
+
+    $publication = Cache::store('sitemap')->get(SitemapSnapshotCache::CACHE_KEY);
+
+    expect($publication['sitemap.xml'])
+        ->toContain('https://example.test/current')
+        ->not->toContain('https://example.test/previous')
+        ->and(SitemapRebuild::hasPendingRequest())->toBeFalse();
 });
 
 it('uses a custom model query on cold start and allows deployment opt-in', function (): void {

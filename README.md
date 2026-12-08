@@ -92,6 +92,7 @@ List entry classes in `config/laravel-sitemap.php`:
 'cache_store' => 'redis',
 'stylesheet_url' => 'https://example.test/sitemap.xsl',
 'max_tags_per_sitemap' => 50000,
+'max_bytes_per_sitemap' => 50000000,
 ```
 
 Each tracked Eloquent model must use `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges`. The concern listens for `created`, `updated`, and `deleted` inside database transactions and wraps individual saves and deletes in a transaction automatically. This lets the page timestamp and rebuild request commit with the change. An unchanged save does not request a rebuild. Override `shouldTrackModelChange()` on the entry to filter the model and event. For a model without a custom query, cold-start timestamps use its latest `updated_at` automatically.
@@ -140,7 +141,7 @@ class PublishedPostsEntry extends EloquentSitemapEntry
 
 `Sitemapable::toSitemapTag()` may return a URL string, a Spatie `Url`, or an array of either. Use the `Url` methods to add image, video, news, or alternate-language tags. Models that do not implement `Sitemapable` can instead be mapped by overriding `getUrlForModel(Model $model)` on the entry. Both built-in entry classes let you override `customizeUrl(Url $url, ?Model $model)` to add tags; `$model` is `null` for fixed URLs.
 
-The optional `stylesheet_url` is applied to sitemap XML and sitemap indexes. `max_tags_per_sitemap` defaults to 50,000 and accepts values from 1 through 50,000. When a sitemap exceeds that limit, `/sitemap.xml` serves an index and numbered children such as `/sitemap_0.xml`; otherwise it serves a regular URL set. Index `lastmod` values use the page modification timestamps for entries represented in each child sitemap. Timestamps from entries with no unique URLs are also included in child index dates because removals can shift chunk boundaries; individual URL `lastmod` values remain unchanged.
+The optional `stylesheet_url` is applied to sitemap XML and sitemap indexes. `max_tags_per_sitemap` defaults to 50,000 and accepts values from 1 through 50,000. `max_bytes_per_sitemap` defaults to 50,000,000 bytes (50 MB) and accepts values from 1 through 50,000,000. Files are split when either limit is reached, keeping each child sitemap and the index within the protocol size limit. If one URL fragment or the index itself cannot fit, the build fails and the previous publication remains available. When a sitemap is split, `/sitemap.xml` serves an index and numbered children such as `/sitemap_0.xml`; otherwise it serves a regular URL set. Index `lastmod` values use the page modification timestamps for entries represented in each child sitemap. Timestamps from entries with no unique URLs are also included in child index dates because removals can shift chunk boundaries; individual URL `lastmod` values remain unchanged.
 
 `modificationPage()` identifies which recorded changes should refresh an entry. It does not replace a dynamic URL's per-model `lastmod`. Fixed URLs use the recorded page modification time, or fall back to the latest tracked model update or deployment timestamp. Override `updatedOnDeployment(): bool` to return `true` if later deployments should also count as modifications. Built-in entries without a modification page use the deployment timestamp and must not track models or settings.
 
@@ -160,7 +161,7 @@ Recording a change is always cheap: it stores the page revision and a rebuild re
 | `request` | In the next sitemap request (or `sitemap:generate` / `sitemap:recover`). Saves never build. | There is no queue worker. |
 | `auto` (default) | `request` if the default queue connection uses the `sync` driver, otherwise `queue`. | |
 
-Both modes keep the same guarantees. Only stale entries are rendered, so most rebuilds are cheap; the first build and `sitemap:generate` render every entry. In request mode, a sitemap request that finds another build running, or whose build fails, serves the last published sitemap. A failed build is reported to your exception handler and the change stays pending for the next request. Request-mode reads check for pending work with one database query, and a full rebuild must fit within your web request timeout.
+Both modes keep the same guarantees. Only stale entries are rendered, so most rebuilds are cheap; the first build and `sitemap:generate` render every entry. A build superseded by a newer recorded change does not publish; the latest change remains pending and the previous publication stays available. In request mode, a sitemap request that finds another build running, whose build fails, or cannot check the database for pending work serves the last published sitemap. A failed build or database check is reported to your exception handler and the change stays pending for the next attempt. Request-mode reads check for pending work with one database query, and a full rebuild must fit within your web request timeout.
 
 ### Deployment and recovery
 
