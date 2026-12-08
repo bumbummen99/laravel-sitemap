@@ -41,3 +41,17 @@ Run all tests:
 ```bash
 composer test
 ```
+
+CI runs lint and type coverage once on PHP 8.5 and Laravel 13 with Pest 5
+and type-coverage plugin 5.0.1 or newer, which includes the cache-locking fix.
+PHPStan and the test suite still run across the full compatibility matrix.
+The type-coverage threshold remains 100%.
+
+For local PHP 8.3 or Pest 4 compatibility testing, run the checks without type
+coverage instead of `composer test`:
+
+```bash
+composer analyse
+composer lint:check
+composer test:unit
+```
