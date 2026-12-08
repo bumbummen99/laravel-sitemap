@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Schema;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 
 it('resolves the singleton', function () {
@@ -19,4 +20,24 @@ it('merges the package config', function () {
 
 it('registers the artisan command', function () {
     expect(Artisan::all())->toHaveKey('sitemap:generate');
+});
+
+it('creates the sitemap tables on migrate and removes them on rollback', function (): void {
+    $options = [
+        '--path' => __DIR__.'/../../database/migrations',
+        '--realpath' => true,
+    ];
+    $tables = ['sitemap_page_modifications', 'sitemap_rebuilds', 'sitemap_entry_results', 'sitemap_snapshots'];
+
+    $this->artisan('migrate', $options)->assertSuccessful();
+
+    foreach ($tables as $table) {
+        expect(Schema::hasTable($table))->toBeTrue();
+    }
+
+    $this->artisan('migrate:rollback', $options)->assertSuccessful();
+
+    foreach ($tables as $table) {
+        expect(Schema::hasTable($table))->toBeFalse();
+    }
 });

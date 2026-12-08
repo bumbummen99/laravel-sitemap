@@ -54,10 +54,12 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
             }
 
             $entriesByKey = $this->entriesByKey($entries);
-            $updatedResults = $this->renderStaleEntries($renderer, $entriesByKey, $fullVersion);
+            $publishedFullVersion = $snapshotStore->publishedFullVersion();
+            $updatedResults = $this->renderStaleEntries($renderer, $entriesByKey, $fullVersion, $publishedFullVersion);
             $sitemaps = $snapshotStore->commitBuild(
                 array_keys($entriesByKey),
                 $renderOptions,
+                $fullVersion,
                 $updatedResults,
             );
 
@@ -85,8 +87,12 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
      * @param  array<string, SitemapEntry>  $entriesByKey
      * @return list<VersionedEntry>
      */
-    private function renderStaleEntries(SitemapRenderer $renderer, array $entriesByKey, int $fullVersion): array
-    {
+    private function renderStaleEntries(
+        SitemapRenderer $renderer,
+        array $entriesByKey,
+        int $fullVersion,
+        int $publishedFullVersion,
+    ): array {
         $pagesByEntryKey = [];
 
         foreach ($entriesByKey as $entryKey => $entry) {
@@ -106,7 +112,10 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
             $page = $pagesByEntryKey[$entryKey] ?? null;
             $sourceVersion = $page === null ? 0 : ($pageVersions[$page] ?? 0);
 
-            if (($storedVersions[$entryKey] ?? null)?->matchesVersions($sourceVersion, $fullVersion)) {
+            if (
+                $publishedFullVersion === $fullVersion
+                && ($storedVersions[$entryKey] ?? null)?->matchesSourceVersion($sourceVersion)
+            ) {
                 continue;
             }
 
@@ -116,7 +125,6 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
                 'entry_key' => $entryKey,
                 ...$renderer->renderEntry($entry, $deployment),
                 'source_version' => $sourceVersion,
-                'full_version' => $fullVersion,
             ];
         }
 

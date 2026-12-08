@@ -10,12 +10,11 @@ use RuntimeException;
 /**
  * @property string $entry_key
  * @property int $source_version
- * @property int $full_version
  * @property string|null $last_modified_at
  * @property string $url_data
  *
  * @phpstan-type RenderedEntry array{last_modified_at: string, url_data: string}
- * @phpstan-type VersionedEntry array{entry_key: string, last_modified_at: string, url_data: string, source_version: int, full_version: int}
+ * @phpstan-type VersionedEntry array{entry_key: string, last_modified_at: string, url_data: string, source_version: int}
  */
 class SitemapEntryResult extends Model
 {
@@ -31,11 +30,11 @@ class SitemapEntryResult extends Model
 
     public $timestamps = false;
 
-    protected $casts = ['source_version' => 'integer', 'full_version' => 'integer'];
+    protected $casts = ['source_version' => 'integer'];
 
-    public function matchesVersions(int $sourceVersion, int $fullVersion): bool
+    public function matchesSourceVersion(int $sourceVersion): bool
     {
-        return $this->source_version === $sourceVersion && $this->full_version === $fullVersion;
+        return $this->source_version === $sourceVersion;
     }
 
     /**
@@ -46,7 +45,7 @@ class SitemapEntryResult extends Model
      */
     public static function loadVersionsByEntryKey(array $entryKeys): array
     {
-        return self::loadByEntryKey($entryKeys, null, ['entry_key', 'source_version', 'full_version']);
+        return self::loadByEntryKey($entryKeys, null, ['entry_key', 'source_version']);
     }
 
     /**

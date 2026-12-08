@@ -20,11 +20,28 @@ return new class extends Migration
             $table->unsignedTinyInteger('id')->primary();
             $table->unsignedBigInteger('requested_version')->default(0);
             $table->unsignedBigInteger('completed_version')->default(0);
+            $table->unsignedBigInteger('full_version')->default(0);
+        });
+
+        Schema::create('sitemap_entry_results', function (Blueprint $table): void {
+            $table->string('entry_key', 64)->primary();
+            $table->unsignedBigInteger('source_version')->default(0);
+            $table->string('last_modified_at', 40)->nullable();
+            $table->longText('url_data');
+        });
+
+        Schema::create('sitemap_snapshots', function (Blueprint $table): void {
+            $table->unsignedTinyInteger('id')->primary();
+            $table->longText('entry_keys');
+            $table->longText('render_options');
+            $table->unsignedBigInteger('full_version')->default(0);
         });
     }
 
     public function down(): void
     {
+        Schema::dropIfExists('sitemap_snapshots');
+        Schema::dropIfExists('sitemap_entry_results');
         Schema::dropIfExists('sitemap_rebuilds');
         Schema::dropIfExists('sitemap_page_modifications');
     }

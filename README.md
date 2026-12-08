@@ -41,8 +41,6 @@ php artisan vendor:publish --tag="laravel-sitemap-migrations"
 php artisan migrate
 ```
 
-For an existing application already using the `sitemap_page_modifications` and `sitemap_rebuilds` tables, retain its existing migrations rather than creating those tables twice. Publish and run the new additive migration as well; it adds `full_version` and the durable entry-result and snapshot tables.
-
 ## Usage
 
 Define an entry for each sitemap URL:

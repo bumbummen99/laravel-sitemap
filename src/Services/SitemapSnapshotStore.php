@@ -35,6 +35,13 @@ class SitemapSnapshotStore
             : $this->renderer->assemble($snapshot['results'], $snapshot['options']);
     }
 
+    public function publishedFullVersion(): int
+    {
+        $connection = $this->database->connection();
+
+        return (int) ($connection->table('sitemap_snapshots')->useWritePdo()->value('full_version') ?? 0);
+    }
+
     /** @return array{results: array<string, RenderedEntry>, options: SitemapRenderOptions}|null */
     private function loadPublished(): ?array
     {
@@ -77,20 +84,21 @@ class SitemapSnapshotStore
     public function commitBuild(
         array $entryKeys,
         SitemapRenderOptions $options,
+        int $fullVersion,
         array $updatedResults,
     ): array {
         $entryManifest = json_encode($entryKeys, JSON_THROW_ON_ERROR);
         $renderOptions = json_encode($options->toSnapshot(), JSON_THROW_ON_ERROR);
         $connection = $this->database->connection();
 
-        return $connection->transaction(function () use ($connection, $entryKeys, $entryManifest, $renderOptions, $options, $updatedResults): array {
+        return $connection->transaction(function () use ($connection, $entryKeys, $entryManifest, $renderOptions, $options, $fullVersion, $updatedResults): array {
             $snapshot = $this->lockPublished($connection);
 
             foreach (array_chunk($updatedResults, self::RESULT_WRITE_BATCH_SIZE) as $batch) {
                 $connection->table('sitemap_entry_results')->upsert(
                     $batch,
                     ['entry_key'],
-                    ['source_version', 'full_version', 'last_modified_at', 'url_data'],
+                    ['source_version', 'last_modified_at', 'url_data'],
                 );
             }
 
@@ -100,15 +108,20 @@ class SitemapSnapshotStore
                 $this->pruneObsoleteResults($connection, $entryKeys);
             }
 
-            if ($manifestChanged || $snapshot->render_options !== $renderOptions) {
+            if (
+                $manifestChanged
+                || $snapshot->render_options !== $renderOptions
+                || (int) $snapshot->full_version !== $fullVersion
+            ) {
                 $connection->table('sitemap_snapshots')->upsert(
                     [[
                         'id' => 1,
                         'entry_keys' => $entryManifest,
                         'render_options' => $renderOptions,
+                        'full_version' => $fullVersion,
                     ]],
                     ['id'],
-                    ['entry_keys', 'render_options'],
+                    ['entry_keys', 'render_options', 'full_version'],
                 );
             }
 

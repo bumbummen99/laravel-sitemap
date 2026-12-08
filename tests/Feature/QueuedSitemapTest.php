@@ -514,6 +514,50 @@ it('keeps the previous publication and pending rebuild when XML assembly fails',
     $this->get('/sitemap_0.xml')->assertOk()->assertSee($url, false);
 });
 
+it('retries every entry after a full rebuild fails during assembly', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $renders = 0;
+    $entry = new CallbackSitemapEntry(function () use (&$renders): string {
+        $renders++;
+
+        return 'https://example.test/entry';
+    });
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+
+    Bus::dispatchNow(new GenerateSitemap);
+
+    config([
+        'laravel-sitemap.entries' => [$entry::class, SitemapTestEntry::class],
+        'laravel-sitemap.max_tags_per_sitemap' => 1,
+    ]);
+    $this->artisan('sitemap:generate')->assertSuccessful();
+
+    $failIndexRendering = true;
+    View::composer('sitemap::sitemapIndex.index', static function () use (&$failIndexRendering): void {
+        if ($failIndexRendering) {
+            throw new RuntimeException('Sitemap index template failed.');
+        }
+    });
+
+    try {
+        expect(fn () => Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole()))
+            ->toThrow(RuntimeException::class, 'Sitemap index template failed.');
+    } finally {
+        $failIndexRendering = false;
+    }
+
+    expect(DB::table('sitemap_snapshots')->value('full_version'))->toBe(0)
+        ->and($renders)->toBe(2);
+
+    Queue::fake([GenerateSitemap::class]);
+    $this->artisan('sitemap:recover')->assertSuccessful();
+    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
+
+    expect(DB::table('sitemap_snapshots')->value('full_version'))->toBe(1)
+        ->and($renders)->toBe(3);
+});
+
 it('retries a failed cache publication using the committed entry results', function (): void {
     Queue::fake([GenerateSitemap::class]);
     $url = 'https://example.test/previous';
@@ -626,6 +670,16 @@ it('refreshes entries according to the rebuild requested', function (bool $fullB
         $response->assertSee('https://example.test/other-original', false)->assertDontSee($otherUrl, false);
     }
 })->with(['incremental rebuild' => [false], 'forced full rebuild' => [true]]);
+
+it('stores the full-build revision once with the published snapshot', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    Bus::dispatchNow(new GenerateSitemap);
+
+    $this->artisan('sitemap:generate')->assertSuccessful();
+    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
+
+    expect(DB::table('sitemap_snapshots')->value('full_version'))->toBe(1);
+});
 
 it('prunes persisted results when an entry is removed from configuration', function (): void {
     config(['laravel-sitemap.entries' => [SitemapTestEntry::class, SitemapPostsEntry::class]]);

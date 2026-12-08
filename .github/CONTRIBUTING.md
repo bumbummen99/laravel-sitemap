@@ -44,13 +44,14 @@ composer lint
    An empty page list does nothing; `requestFullRebuild()` advances the full
    rebuild revision. The job is dispatched only after commit.
 2. **Render stale entries.** `GenerateSitemap` takes the generation lock and
-   compares each entry's stored revisions with the current ones. It passes one
-   immutable deployment timestamp to the entries it renders. `SitemapRenderer`
-   renders each yielded URL once using Spatie's tag view.
+   compares the snapshot's full-rebuild revision and each entry's source
+   revision with the current ones. It passes one immutable deployment timestamp
+   to the entries it renders. `SitemapRenderer` renders each yielded URL once
+   using Spatie's tag view.
 3. **Commit the snapshot.** `SitemapSnapshotStore` saves changed URL fragments
-   and a manifest containing only entry order and render options. Revisions
-   belong to individual entry results. The store assembles the XML before
-   committing, so a rendering failure leaves the previous snapshot intact.
+   and a manifest containing entry order, render options, and the full-rebuild
+   revision. The store assembles the XML before committing, so a rendering
+   failure leaves the previous snapshot intact.
    The job then caches the XML and marks the request complete only if it is
    still current. If the cache write fails, a retry can reuse the committed
    fragments.
