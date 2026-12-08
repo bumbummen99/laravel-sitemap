@@ -4,16 +4,13 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Providers;
 
-use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 use LogicException;
 use SkyRaptor\LaravelSitemap\Console\Commands\GenerateSitemapCommand;
 use SkyRaptor\LaravelSitemap\Console\Commands\RecoverSitemapCommand;
 use SkyRaptor\LaravelSitemap\Console\Commands\SetDeploymentTimestampCommand;
-use SkyRaptor\LaravelSitemap\Listeners\SettingsSavedListener;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Support\RevisionedSettingsCacheFactory;
-use Spatie\LaravelSettings\Events\SettingsSaved;
 use Spatie\LaravelSettings\LaravelSettingsServiceProvider;
 use Spatie\LaravelSettings\SettingsContainer;
 use Spatie\LaravelSettings\Support\SettingsCacheFactory;
@@ -50,20 +47,11 @@ class LaravelSitemapServiceProvider extends ServiceProvider
         $this->loadRoutesFrom(__DIR__.'/../../routes/laravel-sitemap.php');
         $this->loadViewsFrom(__DIR__.'/../../resources/views', 'laravel-sitemap');
 
-        $this->registerSettingsListener();
-
         if (! $this->app->runningInConsole()) {
             return;
         }
 
         $this->registerConsoleFeatures();
-    }
-
-    private function registerSettingsListener(): void
-    {
-        if (config('laravel-sitemap.settings_integration')) {
-            Event::listen(SettingsSaved::class, [SettingsSavedListener::class, 'handle']);
-        }
     }
 
     private function registerConsoleFeatures(): void

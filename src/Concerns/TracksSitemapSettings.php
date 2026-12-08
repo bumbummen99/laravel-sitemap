@@ -6,6 +6,8 @@ namespace SkyRaptor\LaravelSitemap\Concerns;
 
 use Illuminate\Support\Facades\DB;
 use LogicException;
+use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
+use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 use SkyRaptor\LaravelSitemap\Support\TrackedSettingsRevision;
 use Spatie\LaravelSettings\SettingsRepositories\DatabaseSettingsRepository;
 use Spatie\LaravelSettings\Support\SettingsCacheFactory;
@@ -55,18 +57,23 @@ trait TracksSitemapSettings
 
     public function save(): self
     {
-        $repository = static::repository() ?? config('settings.default_repository');
-        $type = config("settings.repositories.{$repository}.type");
-        $connection = config("settings.repositories.{$repository}.connection") ?? DB::getDefaultConnection();
+        $repository = $this->settingsConfig()->getRepository();
+        $connection = DB::connection();
 
-        if ($type !== DatabaseSettingsRepository::class || $connection !== DB::getDefaultConnection()) {
+        if (! $repository instanceof DatabaseSettingsRepository
+            || $repository->getBuilder()->getQuery()->getConnection() !== $connection) {
             throw new LogicException('Tracked settings must use the default database connection.');
         }
 
         $this->sitemapCacheRevision = null;
 
-        return DB::transaction(function (): self {
+        return $connection->transaction(function () use ($connection): self {
             parent::save();
+
+            if (config('laravel-sitemap.settings_integration')) {
+                $pages = app(LaravelSitemap::class)->pagesForSettings(static::class);
+                SitemapChanges::record($pages, $connection->getName());
+            }
 
             return $this;
         });

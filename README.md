@@ -184,7 +184,7 @@ public function trackedSettings(): array
 }
 ```
 
-Each tracked settings class must implement `SkyRaptor\LaravelSitemap\Contracts\TrackedSettings` and use `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapSettings`. Tracked settings must use Spatie's database repository on Laravel's default database connection.
+Each tracked settings class must implement `SkyRaptor\LaravelSitemap\Contracts\TrackedSettings` and use `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapSettings`. The concern saves the settings and records the affected pages in one transaction. Spatie's database repository must use Laravel's default database connection, including when it uses a custom settings property model.
 
 When settings caching is enabled, tracked settings are checked against committed page revisions. Saving tracked settings invalidates the cached values without writing to the cache; the next read fills it. Untracked settings keep Spatie's normal cache behavior.
 

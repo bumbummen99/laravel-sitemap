@@ -10,8 +10,8 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
-use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
+use LogicException;
 use RuntimeException;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Providers\LaravelSitemapServiceProvider;
@@ -19,7 +19,9 @@ use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\FixtureSettings;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SettingsEntry;
 use SkyRaptor\LaravelSitemap\Tests\TestCase;
+use Spatie\LaravelSettings\Events\SettingsSaved;
 use Spatie\LaravelSettings\LaravelSettingsServiceProvider;
+use Spatie\LaravelSettings\Models\SettingsProperty;
 use Spatie\LaravelSettings\SettingsContainer;
 use Spatie\LaravelSettings\Support\SettingsCacheFactory;
 use Spatie\Sitemap\SitemapServiceProvider;
@@ -53,7 +55,13 @@ class SettingsIntegrationTest extends TestCase
         parent::setUp();
 
         $this->loadSitemapMigrations();
-        Schema::create('settings', function (Blueprint $table): void {
+        $this->createSettingsTable();
+    }
+
+    private function createSettingsTable(?string $connection = null): void
+    {
+        $database = DB::connection($connection);
+        $database->getSchemaBuilder()->create('settings', function (Blueprint $table): void {
             $table->id();
             $table->string('group');
             $table->string('name');
@@ -62,7 +70,7 @@ class SettingsIntegrationTest extends TestCase
             $table->timestamps();
             $table->unique(['group', 'name']);
         });
-        DB::table('settings')->insert(['group' => 'fixture', 'name' => 'title', 'payload' => '"old"']);
+        $database->table('settings')->insert(['group' => 'fixture', 'name' => 'title', 'payload' => '"old"']);
     }
 
     public function test_a_rollback_does_not_cache_or_record_uncommitted_settings(): void
@@ -104,6 +112,42 @@ class SettingsIntegrationTest extends TestCase
         $this->app->forgetInstance(FixtureSettings::class);
         $this->assertSame('new', app(FixtureSettings::class)->title);
         Queue::assertPushed(GenerateSitemap::class);
+    }
+
+    public function test_saving_tracked_settings_records_changes_when_spatie_save_events_are_muted(): void
+    {
+        Queue::fake([GenerateSitemap::class]);
+        $this->assertSame('old', app(FixtureSettings::class)->title);
+        Event::fake([SettingsSaved::class]);
+
+        $writer = new FixtureSettings;
+        $writer->title = 'new';
+        $writer->save();
+
+        $this->app->forgetInstance(FixtureSettings::class);
+        $this->assertSame('new', app(FixtureSettings::class)->title);
+        Queue::assertPushed(GenerateSitemap::class);
+    }
+
+    public function test_tracked_settings_reject_a_property_model_on_a_separate_connection(): void
+    {
+        Queue::fake([GenerateSitemap::class]);
+        $model = new class extends SettingsProperty
+        {
+            protected $connection = 'other_settings';
+        };
+        config([
+            'database.connections.other_settings' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''],
+            'settings.repositories.database.model' => $model::class,
+        ]);
+        $this->createSettingsTable('other_settings');
+
+        $writer = new FixtureSettings;
+        $writer->title = 'new';
+
+        expect(fn () => $writer->save())->toThrow(LogicException::class, 'Tracked settings must use the default database connection.');
+        $this->assertSame('"old"', DB::connection('other_settings')->table('settings')->value('payload'));
+        Queue::assertNotPushed(GenerateSitemap::class);
     }
 
     public function test_saving_tracked_settings_does_not_depend_on_a_cache_write(): void

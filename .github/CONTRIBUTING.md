@@ -68,9 +68,10 @@ model, settings, or media changes implement `TrackedSitemapEntry`; the
 
 Page cache keys identify both the page and its revision. Tracked settings use
 Spatie's regular cache events, with a cache that checks the revision captured
-before settings were loaded. Saves advance the revision in the database
-transaction; the next read fills the cache. Neither cache shares values read
-inside a transaction.
+before settings were loaded. The `TracksSitemapSettings` concern saves the
+settings and records the affected pages in one transaction on Laravel's
+default connection. The next read fills the cache. Neither cache shares
+values read inside a transaction.
 
 ## Tests
 

@@ -9,6 +9,7 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use LogicException;
 use SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges;
+use SkyRaptor\LaravelSitemap\Concerns\TracksSitemapSettings;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Contracts\TrackedSettings;
 use SkyRaptor\LaravelSitemap\Contracts\TrackedSitemapEntry;
@@ -131,8 +132,9 @@ class LaravelSitemap
         }
 
         foreach ($settingsClasses as $settingsClass) {
-            if (! is_a($settingsClass, TrackedSettings::class, true)) {
-                throw new LogicException("Tracked settings {$settingsClass} must implement ".TrackedSettings::class.'.');
+            if (! is_a($settingsClass, TrackedSettings::class, true)
+                || ! in_array(TracksSitemapSettings::class, class_uses_recursive($settingsClass), true)) {
+                throw new LogicException("Tracked settings {$settingsClass} must implement ".TrackedSettings::class.' and use '.TracksSitemapSettings::class.'.');
             }
         }
     }
