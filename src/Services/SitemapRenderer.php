@@ -8,22 +8,15 @@ use Carbon\CarbonImmutable;
 use LogicException;
 use RuntimeException;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
-use SkyRaptor\LaravelSitemap\Models\SitemapEntryResult;
 use Spatie\Sitemap\SitemapIndex;
 use Spatie\Sitemap\Tags\Sitemap as SitemapTag;
 
-/** @phpstan-import-type RenderedEntry from SitemapEntryResult */
 class SitemapRenderer
 {
-    /**
-     * Prepare URL fragments for persistence so later builds can reuse them without loading models.
-     *
-     * @return RenderedEntry
-     */
-    public function renderEntry(SitemapEntry $entry, CarbonImmutable $deployment): array
+    public function renderEntry(SitemapEntry $entry, CarbonImmutable $deployment): RenderedEntry
     {
-        $lastModifiedAt = $entry->getLastModificationDate($deployment)->format(DATE_ATOM);
-        $fragments = [];
+        $lastModifiedAt = CarbonImmutable::instance($entry->getLastModificationDate($deployment))->startOfSecond();
+        $urls = [];
         $seenUrls = [];
 
         foreach ($entry->urls($deployment) as $tag) {
@@ -40,29 +33,23 @@ class SitemapRenderer
                 throw new RuntimeException('Expected a sitemap URL fragment for '.$entry::class.'.');
             }
 
-            $fragments[] = [
-                'url' => $url,
-                'xml' => '    '.$xml."\n",
-            ];
+            $urls[] = ['url' => $url, 'xml' => '    '.$xml."\n"];
         }
 
-        return [
-            'last_modified_at' => $lastModifiedAt,
-            'url_data' => json_encode($fragments, JSON_THROW_ON_ERROR),
-        ];
+        return new RenderedEntry($lastModifiedAt, $urls);
     }
 
     /**
      * Assemble XML files in entry order, keeping the first occurrence of each URL.
      *
-     * @param  array<string, RenderedEntry>  $results
-     * @return array<string, string>
+     * @param  list<RenderedEntry>  $entries
+     * @return array<string, string> XML files keyed by filename.
      */
-    public function assemble(array $results, SitemapRenderOptions $options): array
+    public function assemble(array $entries, SitemapRenderOptions $options): array
     {
         $maxTagsPerSitemap = $options->maxTagsPerSitemap;
         $stylesheetUrl = $options->stylesheetUrl;
-        ['fragments' => $urls, 'unrepresentedEntryModifiedAt' => $unrepresentedEntryModifiedAt] = $this->uniqueUrlFragments($results);
+        ['fragments' => $urls, 'unrepresentedEntryModifiedAt' => $unrepresentedEntryModifiedAt] = $this->uniqueUrlFragments($entries);
         $urlCount = count($urls);
 
         if ($urlCount <= $maxTagsPerSitemap) {
@@ -105,46 +92,34 @@ class SitemapRenderer
     }
 
     /**
-     * @param  array<string, RenderedEntry>  $results
+     * @param  list<RenderedEntry>  $entries
      * @return array{
      *     fragments: list<array{xml: string, entryModifiedAt: CarbonImmutable}>,
      *     unrepresentedEntryModifiedAt: CarbonImmutable|null
      * }
      */
-    private function uniqueUrlFragments(array $results): array
+    private function uniqueUrlFragments(array $entries): array
     {
         $fragments = [];
         $seenUrls = [];
         $unrepresentedEntryModifiedAt = null;
 
-        foreach ($results as $entryKey => $result) {
-            $entryModifiedAt = CarbonImmutable::createFromFormat(DATE_ATOM, $result['last_modified_at'])
-                ?? throw new RuntimeException("Invalid stored modification date for {$entryKey}.");
-            $storedUrls = json_decode($result['url_data'], true, flags: JSON_THROW_ON_ERROR);
+        foreach ($entries as $entry) {
             $entryHasUniqueUrl = false;
 
-            if (! is_array($storedUrls)) {
-                throw new RuntimeException("Invalid stored sitemap result for {$entryKey}.");
-            }
-
-            foreach ($storedUrls as $item) {
-                if (! is_array($item) || ! is_string($item['url'] ?? null) || ! is_string($item['xml'] ?? null)) {
-                    throw new RuntimeException("Invalid stored URL data for {$entryKey}.");
-                }
-
-                if (isset($seenUrls[$item['url']])) {
+            foreach ($entry->urls as $url) {
+                if (isset($seenUrls[$url['url']])) {
                     continue;
                 }
 
-                $seenUrls[$item['url']] = true;
+                $seenUrls[$url['url']] = true;
                 $entryHasUniqueUrl = true;
-                $fragments[] = ['xml' => $item['xml'], 'entryModifiedAt' => $entryModifiedAt];
+                $fragments[] = ['xml' => $url['xml'], 'entryModifiedAt' => $entry->lastModifiedAt];
             }
 
             if (! $entryHasUniqueUrl) {
-                $unrepresentedEntryModifiedAt = $unrepresentedEntryModifiedAt === null
-                    ? $entryModifiedAt
-                    : $unrepresentedEntryModifiedAt->max($entryModifiedAt);
+                $unrepresentedEntryModifiedAt = $unrepresentedEntryModifiedAt?->max($entry->lastModifiedAt)
+                    ?? $entry->lastModifiedAt;
             }
         }
 

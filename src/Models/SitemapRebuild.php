@@ -6,23 +6,35 @@ namespace SkyRaptor\LaravelSitemap\Models;
 
 use Illuminate\Database\Eloquent\Model;
 
+/**
+ * Rebuild requests as counters: a build is pending while requested_version is ahead of
+ * completed_version, and advancing full_version makes the next build render every entry.
+ *
+ * @property int $requested_version
+ * @property int $completed_version
+ * @property int $full_version
+ */
 class SitemapRebuild extends Model
 {
-    private const int STATE_ID = 1;
+    private const int ID = 1;
 
     public $timestamps = false;
+
+    protected $attributes = ['requested_version' => 0, 'completed_version' => 0, 'full_version' => 0];
+
+    protected $casts = ['requested_version' => 'integer', 'completed_version' => 'integer', 'full_version' => 'integer'];
 
     /** Advance the request versions inside the same transaction as the page changes. */
     public static function recordRequest(string $connection, bool $full): void
     {
         $query = self::on($connection);
         $query->upsert(
-            [['id' => self::STATE_ID, 'requested_version' => 0, 'completed_version' => 0, 'full_version' => 0]],
+            [['id' => self::ID, 'requested_version' => 0, 'completed_version' => 0, 'full_version' => 0]],
             ['id'],
             ['id'],
         );
 
-        $state = $query->whereKey(self::STATE_ID);
+        $state = $query->whereKey(self::ID);
         $state->increment('requested_version');
 
         if ($full) {
@@ -30,15 +42,10 @@ class SitemapRebuild extends Model
         }
     }
 
-    /** @return array{requested: int, full: int} */
-    public static function currentVersions(): array
+    /** The current request state, or an empty state before the first request. */
+    public static function current(): self
     {
-        $state = self::query()->useWritePdo()->find(self::STATE_ID);
-
-        return [
-            'requested' => (int) ($state?->getAttribute('requested_version') ?? 0),
-            'full' => (int) ($state?->getAttribute('full_version') ?? 0),
-        ];
+        return self::query()->useWritePdo()->find(self::ID) ?? new self;
     }
 
     public static function hasPendingRequest(): bool
@@ -46,9 +53,10 @@ class SitemapRebuild extends Model
         return self::query()->useWritePdo()->whereColumn('requested_version', '>', 'completed_version')->exists();
     }
 
-    public static function completeIfCurrent(int $requestedVersion): void
+    /** Mark this request complete unless a newer request arrived in the meantime. */
+    public function complete(): void
     {
-        self::query()->whereKey(self::STATE_ID)->where('requested_version', $requestedVersion)
-            ->update(['completed_version' => $requestedVersion]);
+        self::query()->whereKey(self::ID)->where('requested_version', $this->requested_version)
+            ->update(['completed_version' => $this->requested_version]);
     }
 }

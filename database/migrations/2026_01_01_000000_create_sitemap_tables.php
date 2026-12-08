@@ -26,7 +26,7 @@ return new class extends Migration
         Schema::create('sitemap_entry_results', function (Blueprint $table): void {
             $table->string('entry_key', 64)->primary();
             $table->unsignedBigInteger('source_version')->default(0);
-            $table->string('last_modified_at', 40)->nullable();
+            $table->string('last_modified_at', 40);
             $table->longText('url_data');
         });
 

@@ -6,15 +6,17 @@ namespace SkyRaptor\LaravelSitemap\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use RuntimeException;
+use SkyRaptor\LaravelSitemap\Services\RenderedEntry;
 
 /**
+ * The stored rendering of one configured entry, and the page revision it was rendered from.
+ *
  * @property string $entry_key
  * @property int $source_version
- * @property string|null $last_modified_at
+ * @property string $last_modified_at
  * @property string $url_data
  *
- * @phpstan-type RenderedEntry array{last_modified_at: string, url_data: string}
- * @phpstan-type VersionedEntry array{entry_key: string, last_modified_at: string, url_data: string, source_version: int}
+ * @phpstan-type EntryResultRow array{entry_key: string, source_version: int, last_modified_at: string, url_data: string}
  */
 class SitemapEntryResult extends Model
 {
@@ -32,46 +34,48 @@ class SitemapEntryResult extends Model
 
     protected $casts = ['source_version' => 'integer'];
 
-    public function matchesSourceVersion(int $sourceVersion): bool
+    /** @return EntryResultRow */
+    public static function row(string $entryKey, int $sourceVersion, RenderedEntry $entry): array
     {
-        return $this->source_version === $sourceVersion;
+        return ['entry_key' => $entryKey, 'source_version' => $sourceVersion, ...$entry->toStorage()];
     }
 
     /**
-     * Load only the revisions needed to decide which entries to regenerate.
+     * Load only the revisions needed to decide which entries to render again.
      *
      * @param  list<string>  $entryKeys
-     * @return array<string, self>
+     * @return array<string, int>
      */
-    public static function loadVersionsByEntryKey(array $entryKeys): array
+    public static function sourceVersionsFor(array $entryKeys): array
     {
-        return self::loadByEntryKey($entryKeys, null, ['entry_key', 'source_version']);
+        $versions = [];
+
+        foreach (self::loadByEntryKey($entryKeys, null, ['entry_key', 'source_version']) as $entryKey => $result) {
+            $versions[$entryKey] = $result->source_version;
+        }
+
+        return $versions;
     }
 
     /**
-     * Load results in manifest order, which also decides which duplicate URL wins.
+     * Load rendered entries in manifest order, which also decides which duplicate URL wins.
      *
      * @param  list<string>  $entryKeys
-     * @return array<string, RenderedEntry>
+     * @return list<RenderedEntry>
      */
-    public static function loadInManifestOrder(array $entryKeys, ?string $connection = null): array
+    public static function renderedInOrder(array $entryKeys, string $connection): array
     {
         $resultsByKey = self::loadByEntryKey($entryKeys, $connection, ['entry_key', 'last_modified_at', 'url_data']);
-        $results = [];
+        $entries = [];
 
         foreach ($entryKeys as $entryKey) {
             $result = $resultsByKey[$entryKey] ?? throw new RuntimeException(
-                "Persisted sitemap snapshot references missing entry {$entryKey}.",
+                "The sitemap snapshot references missing entry {$entryKey}.",
             );
-            $results[$entryKey] = [
-                'last_modified_at' => $result->last_modified_at ?? throw new RuntimeException(
-                    "Persisted sitemap entry {$entryKey} is missing its modification date.",
-                ),
-                'url_data' => $result->url_data,
-            ];
+            $entries[] = RenderedEntry::fromStorage($result->last_modified_at, $result->url_data);
         }
 
-        return $results;
+        return $entries;
     }
 
     /**

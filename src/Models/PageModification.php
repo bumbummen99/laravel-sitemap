@@ -30,9 +30,9 @@ class PageModification extends Model
         return self::query()->useWritePdo()->find($page)?->last_modified_at;
     }
 
-    public static function versionFor(string $page): int|string
+    public static function versionFor(string $page): int
     {
-        return self::query()->useWritePdo()->whereKey($page)->value('cache_version') ?? 0;
+        return (int) (self::query()->useWritePdo()->whereKey($page)->value('cache_version') ?? 0);
     }
 
     /**

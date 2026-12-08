@@ -22,6 +22,7 @@ use SkyRaptor\LaravelSitemap\Entries\EloquentSitemapEntry;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
+use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 use SkyRaptor\LaravelSitemap\Support\PageCache;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\CallbackSitemapEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapPostsEntry;
@@ -311,7 +312,7 @@ it('restores a coherent sitemap when another build commits during the read', fun
         Bus::dispatchNow(new GenerateSitemap);
         $previous = $this->get('/sitemap.xml')->assertOk()->getContent();
         $cache = Cache::store('sitemap');
-        $cache->forget(GenerateSitemap::CACHE_KEY);
+        $cache->forget(SitemapSnapshotCache::CACHE_KEY);
 
         $url = 'https://example.test/current';
         config(['laravel-sitemap.stylesheet_url' => 'https://example.test/current.xsl']);
@@ -320,7 +321,7 @@ it('restores a coherent sitemap when another build commits during the read', fun
         // Let the reader enter the cold-cache path while a writer owns the cache lock.
         $store = $cache->getStore();
         assert($store instanceof LockProvider);
-        $lock = $store->lock(GenerateSitemap::LOCK_KEY, GenerateSitemap::LOCK_TTL_SECONDS);
+        $lock = $store->lock(SitemapSnapshotCache::LOCK_KEY, SitemapSnapshotCache::LOCK_TTL_SECONDS);
         expect($lock->get())->toBeTrue();
 
         $writerCommitted = false;
@@ -339,7 +340,7 @@ it('restores a coherent sitemap when another build commits during the read', fun
         expect($writerCommitted)->toBeTrue();
 
         DB::setDefaultConnection('sitemap_reader');
-        $cache->forget(GenerateSitemap::CACHE_KEY);
+        $cache->forget(SitemapSnapshotCache::CACHE_KEY);
         $current = $this->get('/sitemap.xml')->assertOk()->assertSee($url, false)->assertSee('current.xsl', false)->getContent();
         expect($duringBuild)->toBeIn([$previous, $current]);
     } finally {
@@ -354,10 +355,10 @@ it('warms the runtime cache during recovery without queuing a rebuild', function
     Queue::fake([GenerateSitemap::class]);
     Bus::dispatchNow(new GenerateSitemap);
     $published = $this->get('/sitemap.xml')->assertOk();
-    Cache::store('sitemap')->forget(GenerateSitemap::CACHE_KEY);
+    Cache::store('sitemap')->forget(SitemapSnapshotCache::CACHE_KEY);
 
     if ($cached !== null) {
-        Cache::store('sitemap')->forever(GenerateSitemap::CACHE_KEY, $cached);
+        Cache::store('sitemap')->forever(SitemapSnapshotCache::CACHE_KEY, $cached);
     }
 
     $this->artisan('sitemap:recover')->assertSuccessful();
@@ -389,7 +390,7 @@ it('serves the committed snapshot without warming the cache during a rebuild', f
 
         $readDuringBuild = false;
         $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/previous', false);
-        expect(Cache::store('sitemap')->get(GenerateSitemap::CACHE_KEY))->toBeNull();
+        expect(Cache::store('sitemap')->get(SitemapSnapshotCache::CACHE_KEY))->toBeNull();
 
         return 'https://example.test/current';
     });
@@ -412,10 +413,10 @@ it('serves a publication made after a cache miss without loading the snapshot', 
     $this->artisan('sitemap:generate')->assertSuccessful();
     $store = Cache::store('sitemap')->getStore();
     assert($store instanceof LockProvider);
-    $lock = $store->lock(GenerateSitemap::LOCK_KEY, GenerateSitemap::LOCK_TTL_SECONDS);
+    $lock = $store->lock(SitemapSnapshotCache::LOCK_KEY, SitemapSnapshotCache::LOCK_TTL_SECONDS);
 
     Event::listen(CacheMissed::class, function (CacheMissed $miss) use ($lock, $lockHeld): void {
-        if ($miss->storeName !== 'sitemap' || $miss->key !== GenerateSitemap::CACHE_KEY) {
+        if ($miss->storeName !== 'sitemap' || $miss->key !== SitemapSnapshotCache::CACHE_KEY) {
             return;
         }
 
@@ -502,7 +503,7 @@ it('keeps the previous publication and pending rebuild when XML assembly fails',
     $this->get('/sitemap.xml')->assertOk()->assertContent($published);
 
     Queue::fake([GenerateSitemap::class]);
-    Cache::store('sitemap')->forget(GenerateSitemap::CACHE_KEY);
+    Cache::store('sitemap')->forget(SitemapSnapshotCache::CACHE_KEY);
     $this->get('/sitemap.xml')->assertOk()->assertContent($published);
     Queue::assertPushed(GenerateSitemap::class);
 
@@ -573,7 +574,7 @@ it('retries a failed cache publication using the committed entry results', funct
     SitemapChanges::record([$entry->modificationPage()]);
 
     Event::listen(WritingKey::class, static function (WritingKey $event): void {
-        if ($event->storeName === 'sitemap' && $event->key === GenerateSitemap::CACHE_KEY) {
+        if ($event->storeName === 'sitemap' && $event->key === SitemapSnapshotCache::CACHE_KEY) {
             throw new RuntimeException('Sitemap cache is unavailable.');
         }
     });

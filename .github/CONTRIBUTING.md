@@ -47,7 +47,9 @@ composer lint
    compares the snapshot's full-rebuild revision and each entry's source
    revision with the current ones. It passes one immutable deployment timestamp
    to the entries it renders. `SitemapRenderer` renders each yielded URL once
-   using Spatie's tag view.
+   using Spatie's tag view and returns an immutable `RenderedEntry`. The
+   `SitemapEntryResult` and `SitemapSnapshot` models own how fragments and the
+   manifest are encoded and parsed.
 3. **Commit the snapshot.** `SitemapSnapshotStore` saves changed URL fragments
    and a manifest containing entry order, render options, and the full-rebuild
    revision. The store assembles the XML before committing, so a rendering

@@ -6,14 +6,10 @@ namespace SkyRaptor\LaravelSitemap\Services;
 
 use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
-use RuntimeException;
 use SkyRaptor\LaravelSitemap\Models\SitemapEntryResult;
 use SkyRaptor\LaravelSitemap\Models\SitemapSnapshot;
 
-/**
- * @phpstan-import-type RenderedEntry from SitemapEntryResult
- * @phpstan-import-type VersionedEntry from SitemapEntryResult
- */
+/** @phpstan-import-type EntryResultRow from SitemapEntryResult */
 class SitemapSnapshotStore
 {
     private const int RESULT_WRITE_BATCH_SIZE = 50;
@@ -25,76 +21,49 @@ class SitemapSnapshotStore
         private readonly SitemapRenderer $renderer,
     ) {}
 
+    /** The full-rebuild revision the published entries were rendered for. */
+    public function publishedFullVersion(): int
+    {
+        return (int) (SitemapSnapshot::query()->useWritePdo()->whereKey(SitemapSnapshot::ID)->value('full_version') ?? 0);
+    }
+
     /** @return array<string, string>|null XML files keyed by filename, or null before the first build. */
     public function restorePublishedFiles(): ?array
     {
-        $snapshot = $this->loadPublished();
-
-        return $snapshot === null
-            ? null
-            : $this->renderer->assemble($snapshot['results'], $snapshot['options']);
-    }
-
-    public function publishedFullVersion(): int
-    {
         $connection = $this->database->connection();
 
-        return (int) ($connection->table('sitemap_snapshots')->useWritePdo()->value('full_version') ?? 0);
-    }
+        $published = $connection->transaction(function () use ($connection): ?array {
+            $snapshot = $this->lockSnapshot($connection);
 
-    /** @return array{results: array<string, RenderedEntry>, options: SitemapRenderOptions}|null */
-    private function loadPublished(): ?array
-    {
-        $connection = $this->database->connection();
-
-        return $connection->transaction(function () use ($connection): ?array {
-            $snapshot = $this->lockPublished($connection);
-
-            if ($snapshot === null) {
-                return null;
-            }
-
-            $entryKeys = json_decode($snapshot->entry_keys, true, flags: JSON_THROW_ON_ERROR);
-            $options = json_decode($snapshot->render_options, true, flags: JSON_THROW_ON_ERROR);
-
-            if (! is_array($entryKeys) || ! array_is_list($entryKeys) || $entryKeys === []) {
-                throw new RuntimeException('The persisted sitemap snapshot has no entry manifest.');
-            }
-
-            foreach ($entryKeys as $entryKey) {
-                if (! is_string($entryKey)) {
-                    throw new RuntimeException('The persisted sitemap snapshot has an invalid entry manifest.');
-                }
-            }
-
-            return [
-                'results' => SitemapEntryResult::loadInManifestOrder($entryKeys, $connection->getNameWithReadWriteType()),
-                'options' => SitemapRenderOptions::fromSnapshot($options),
+            return $snapshot === null ? null : [
+                'entries' => SitemapEntryResult::renderedInOrder($snapshot->entryKeys(), $connection->getNameWithReadWriteType()),
+                'options' => $snapshot->renderOptions(),
             ];
         });
+
+        return $published === null ? null : $this->renderer->assemble($published['entries'], $published['options']);
     }
 
     /**
-     * Replace the published manifest and changed results only if XML assembly succeeds.
+     * Store changed entries and the new manifest, but only if the complete sitemap assembles.
      *
      * @param  list<string>  $entryKeys
-     * @param  list<VersionedEntry>  $updatedResults
+     * @param  list<EntryResultRow>  $changedResults
      * @return array<string, string> XML files keyed by filename.
      */
     public function commitBuild(
         array $entryKeys,
         SitemapRenderOptions $options,
         int $fullVersion,
-        array $updatedResults,
+        array $changedResults,
     ): array {
-        $entryManifest = json_encode($entryKeys, JSON_THROW_ON_ERROR);
-        $renderOptions = json_encode($options->toSnapshot(), JSON_THROW_ON_ERROR);
         $connection = $this->database->connection();
 
-        return $connection->transaction(function () use ($connection, $entryKeys, $entryManifest, $renderOptions, $options, $fullVersion, $updatedResults): array {
-            $snapshot = $this->lockPublished($connection);
+        return $connection->transaction(function () use ($connection, $entryKeys, $options, $fullVersion, $changedResults): array {
+            $published = $this->lockSnapshot($connection);
+            $snapshot = SitemapSnapshot::row($entryKeys, $options, $fullVersion);
 
-            foreach (array_chunk($updatedResults, self::RESULT_WRITE_BATCH_SIZE) as $batch) {
+            foreach (array_chunk($changedResults, self::RESULT_WRITE_BATCH_SIZE) as $batch) {
                 $connection->table('sitemap_entry_results')->upsert(
                     $batch,
                     ['entry_key'],
@@ -102,40 +71,31 @@ class SitemapSnapshotStore
                 );
             }
 
-            $manifestChanged = $snapshot === null || $snapshot->entry_keys !== $entryManifest;
-
-            if ($manifestChanged) {
+            if ($published?->entry_keys !== $snapshot['entry_keys']) {
                 $this->pruneObsoleteResults($connection, $entryKeys);
             }
 
-            if (
-                $manifestChanged
-                || $snapshot->render_options !== $renderOptions
-                || (int) $snapshot->full_version !== $fullVersion
-            ) {
-                $connection->table('sitemap_snapshots')->upsert(
-                    [[
-                        'id' => 1,
-                        'entry_keys' => $entryManifest,
-                        'render_options' => $renderOptions,
-                        'full_version' => $fullVersion,
-                    ]],
-                    ['id'],
-                    ['entry_keys', 'render_options', 'full_version'],
-                );
-            }
+            $connection->table('sitemap_snapshots')->upsert(
+                [$snapshot],
+                ['id'],
+                ['entry_keys', 'render_options', 'full_version'],
+            );
 
+            // An assembly failure rolls back this transaction and keeps the previous publication.
             return $this->renderer->assemble(
-                SitemapEntryResult::loadInManifestOrder($entryKeys, $connection->getNameWithReadWriteType()),
+                SitemapEntryResult::renderedInOrder($entryKeys, $connection->getNameWithReadWriteType()),
                 $options,
             );
         });
     }
 
-    private function lockPublished(Connection $connection): ?SitemapSnapshot
+    private function lockSnapshot(Connection $connection): ?SitemapSnapshot
     {
         // Readers and writers both lock the manifest before accessing its entry results.
-        return SitemapSnapshot::on($connection->getNameWithReadWriteType())->useWritePdo()->lockForUpdate()->find(1);
+        return SitemapSnapshot::on($connection->getNameWithReadWriteType())
+            ->useWritePdo()
+            ->lockForUpdate()
+            ->find(SitemapSnapshot::ID);
     }
 
     /** @param list<string> $activeEntryKeys */

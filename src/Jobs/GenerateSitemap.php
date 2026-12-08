@@ -19,16 +19,10 @@ use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotStore;
 use SkyRaptor\LaravelSitemap\Support\DeploymentTimestamp;
 
-/** @phpstan-import-type VersionedEntry from SitemapEntryResult */
+/** @phpstan-import-type EntryResultRow from SitemapEntryResult */
 class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
 {
     use Queueable;
-
-    public const string CACHE_KEY = SitemapSnapshotCache::CACHE_KEY;
-
-    public const string LOCK_KEY = SitemapSnapshotCache::LOCK_KEY;
-
-    public const int LOCK_TTL_SECONDS = SitemapSnapshotCache::LOCK_TTL_SECONDS;
 
     public int $uniqueFor = 300;
 
@@ -41,39 +35,40 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
     public function handle(
         LaravelSitemap $sitemap,
         SitemapRenderer $renderer,
-        SitemapSnapshotStore $snapshotStore,
-        SitemapSnapshotCache $snapshotCache,
+        SitemapSnapshotStore $snapshots,
+        SitemapSnapshotCache $cache,
     ): void {
-        $snapshotCache->generationLock()->block(1, function () use ($sitemap, $renderer, $snapshotStore, $snapshotCache): void {
-            ['requested' => $requestedVersion, 'full' => $fullVersion] = SitemapRebuild::currentVersions();
-            $renderOptions = SitemapRenderOptions::fromConfiguration();
-            $entries = $sitemap->entries();
+        $cache->generationLock()->block(1, function () use ($sitemap, $renderer, $snapshots, $cache): void {
+            // Capture the request first: changes recorded during this build stay pending for the next one.
+            $rebuild = SitemapRebuild::current();
+            $options = SitemapRenderOptions::fromConfiguration();
+            $entries = $this->entriesByKey($sitemap->entries());
+            $renderAll = $snapshots->publishedFullVersion() !== $rebuild->full_version;
 
-            if ($entries === []) {
-                throw new LogicException('Configure at least one sitemap entry.');
-            }
-
-            $entriesByKey = $this->entriesByKey($entries);
-            $publishedFullVersion = $snapshotStore->publishedFullVersion();
-            $updatedResults = $this->renderStaleEntries($renderer, $entriesByKey, $fullVersion, $publishedFullVersion);
-            $sitemaps = $snapshotStore->commitBuild(
-                array_keys($entriesByKey),
-                $renderOptions,
-                $fullVersion,
-                $updatedResults,
+            $files = $snapshots->commitBuild(
+                array_keys($entries),
+                $options,
+                $rebuild->full_version,
+                $this->renderOutdatedEntries($renderer, $entries, $renderAll),
             );
 
-            $snapshotCache->publish($sitemaps);
-            SitemapRebuild::completeIfCurrent($requestedVersion);
+            $cache->publish($files);
+            $rebuild->complete();
         });
     }
 
     /**
+     * Key entries by class so stored results survive reordering the configuration.
+     *
      * @param  list<SitemapEntry>  $entries
-     * @return array<string, SitemapEntry>
+     * @return non-empty-array<string, SitemapEntry>
      */
     private function entriesByKey(array $entries): array
     {
+        if ($entries === []) {
+            throw new LogicException('Configure at least one sitemap entry.');
+        }
+
         $keyedEntries = [];
 
         foreach ($entries as $entry) {
@@ -84,50 +79,44 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
     }
 
     /**
-     * @param  array<string, SitemapEntry>  $entriesByKey
-     * @return list<VersionedEntry>
+     * Render entries whose modification page changed since their stored result, or every entry when $renderAll.
+     *
+     * @param  array<string, SitemapEntry>  $entries
+     * @return list<EntryResultRow>
      */
-    private function renderStaleEntries(
-        SitemapRenderer $renderer,
-        array $entriesByKey,
-        int $fullVersion,
-        int $publishedFullVersion,
-    ): array {
-        $pagesByEntryKey = [];
-
-        foreach ($entriesByKey as $entryKey => $entry) {
-            $page = $entry->modificationPage();
-
-            if ($page !== null) {
-                $pagesByEntryKey[$entryKey] = $page;
-            }
-        }
-
-        $pageVersions = PageModification::versionsFor(array_values($pagesByEntryKey));
-        $storedVersions = SitemapEntryResult::loadVersionsByEntryKey(array_keys($entriesByKey));
-        $updatedResults = [];
+    private function renderOutdatedEntries(SitemapRenderer $renderer, array $entries, bool $renderAll): array
+    {
+        $currentVersions = $this->sourceVersions($entries);
+        $storedVersions = $renderAll ? [] : SitemapEntryResult::sourceVersionsFor(array_keys($entries));
+        $results = [];
         $deployment = null;
 
-        foreach ($entriesByKey as $entryKey => $entry) {
-            $page = $pagesByEntryKey[$entryKey] ?? null;
-            $sourceVersion = $page === null ? 0 : ($pageVersions[$page] ?? 0);
+        foreach ($entries as $entryKey => $entry) {
+            $version = $currentVersions[$entryKey];
 
-            if (
-                $publishedFullVersion === $fullVersion
-                && ($storedVersions[$entryKey] ?? null)?->matchesSourceVersion($sourceVersion)
-            ) {
+            if (($storedVersions[$entryKey] ?? null) === $version) {
                 continue;
             }
 
+            // All entries rendered by one build share one deployment timestamp.
             $deployment ??= DeploymentTimestamp::get();
-
-            $updatedResults[] = [
-                'entry_key' => $entryKey,
-                ...$renderer->renderEntry($entry, $deployment),
-                'source_version' => $sourceVersion,
-            ];
+            $results[] = SitemapEntryResult::row($entryKey, $version, $renderer->renderEntry($entry, $deployment));
         }
 
-        return $updatedResults;
+        return $results;
+    }
+
+    /**
+     * The current revision of each entry's modification page, or 0 for entries without one.
+     *
+     * @param  array<string, SitemapEntry>  $entries
+     * @return array<string, int>
+     */
+    private function sourceVersions(array $entries): array
+    {
+        $pages = array_map(static fn (SitemapEntry $entry): ?string => $entry->modificationPage(), $entries);
+        $pageVersions = PageModification::versionsFor(array_values(array_filter($pages, is_string(...))));
+
+        return array_map(static fn (?string $page): int => $page === null ? 0 : ($pageVersions[$page] ?? 0), $pages);
     }
 }

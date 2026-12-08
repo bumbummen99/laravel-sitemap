@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Console\Commands;
 
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\Cache;
-use RuntimeException;
 use SkyRaptor\LaravelSitemap\Support\DeploymentTimestamp;
 
 class SetDeploymentTimestampCommand extends Command
@@ -17,12 +15,7 @@ class SetDeploymentTimestampCommand extends Command
 
     public function handle(): int
     {
-        $timestamp = now()->toIso8601String();
-
-        if (! Cache::store(config('laravel-sitemap.cache_store'))->forever(DeploymentTimestamp::CACHE_KEY, $timestamp)) {
-            throw new RuntimeException('Failed to store the sitemap deployment timestamp.');
-        }
-
+        $timestamp = DeploymentTimestamp::record()->toIso8601String();
         $this->info("Sitemap deployment timestamp set to: {$timestamp}");
 
         return self::SUCCESS;

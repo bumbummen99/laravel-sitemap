@@ -18,7 +18,7 @@ function renderSitemapEntry(SitemapEntryContract $entry): array
     $renderer = new SitemapRenderer;
 
     return $renderer->assemble(
-        [$entry::class => $renderer->renderEntry($entry, CarbonImmutable::parse('2026-01-01 UTC'))],
+        [$renderer->renderEntry($entry, CarbonImmutable::parse('2026-01-01 UTC'))],
         SitemapRenderOptions::fromConfiguration(),
     );
 }
