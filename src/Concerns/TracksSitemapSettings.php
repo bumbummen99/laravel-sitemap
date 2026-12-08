@@ -2,10 +2,11 @@
 
 declare(strict_types=1);
 
-namespace SkyRaptor\LaravelSitemap\Settings;
+namespace SkyRaptor\LaravelSitemap\Concerns;
 
 use Illuminate\Support\Facades\DB;
 use LogicException;
+use SkyRaptor\LaravelSitemap\Support\TrackedSettingsRevision;
 use Spatie\LaravelSettings\SettingsRepositories\DatabaseSettingsRepository;
 use Spatie\LaravelSettings\Support\SettingsCacheFactory;
 
@@ -17,7 +18,7 @@ trait TracksSitemapSettings
     {
         if ($this->sitemapCacheRevision === null && DB::transactionLevel() === 0
             && app(SettingsCacheFactory::class)->build(static::repository())->isEnabled()) {
-            $this->sitemapCacheRevision = RevisionedSettingsCache::revision(static::class);
+            $this->sitemapCacheRevision = TrackedSettingsRevision::for(static::class);
         }
 
         return parent::__get($name);
@@ -27,7 +28,7 @@ trait TracksSitemapSettings
     {
         $this->sitemapCacheRevision = DB::transactionLevel() === 0
             && app(SettingsCacheFactory::class)->build(static::repository())->isEnabled()
-            ? RevisionedSettingsCache::revision(static::class)
+            ? TrackedSettingsRevision::for(static::class)
             : null;
 
         parent::refresh();

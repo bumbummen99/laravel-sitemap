@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Artisan;
-use SkyRaptor\LaravelSitemap\LaravelSitemap;
+use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 
 it('resolves the singleton', function () {
     expect(app(LaravelSitemap::class))->toBeInstanceOf(LaravelSitemap::class);

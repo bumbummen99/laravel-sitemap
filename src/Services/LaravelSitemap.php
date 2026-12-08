@@ -2,10 +2,11 @@
 
 declare(strict_types=1);
 
-namespace SkyRaptor\LaravelSitemap;
+namespace SkyRaptor\LaravelSitemap\Services;
 
 use Illuminate\Database\Eloquent\Model;
 use LogicException;
+use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
 
 class LaravelSitemap
 {

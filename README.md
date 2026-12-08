@@ -51,7 +51,7 @@ Define an entry for each sitemap URL:
 use App\Models\Post;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
-use SkyRaptor\LaravelSitemap\SitemapEntry;
+use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
 
 class BlogEntry extends SitemapEntry
 {
@@ -87,7 +87,7 @@ List entry classes in `config/laravel-sitemap.php`:
 'cache_store' => 'redis',
 ```
 
-Each tracked Eloquent model must use `SkyRaptor\LaravelSitemap\TracksSitemapChanges`. The package registers observers for configured models. The trait wraps individual saves and deletes in a transaction so the page timestamp and rebuild request commit with the change. Use `shouldTrackModelChange()` when only some changes affect a page; it receives `saved` or `deleted`. For a model without a custom query, cold-start timestamps use its latest `updated_at` automatically.
+Each tracked Eloquent model must use `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges`. The package registers observers for configured models. The trait wraps individual saves and deletes in a transaction so the page timestamp and rebuild request commit with the change. Use `shouldTrackModelChange()` when only some changes affect a page; it receives `saved` or `deleted`. For a model without a custom query, cold-start timestamps use its latest `updated_at` automatically.
 
 Pages with a `MODIFICATION_PAGE` use their recorded modification time as `lastmod`. Until one exists, the newest tracked model update or deployment timestamp is used. Set `public const bool UPDATED_ON_DEPLOYMENT = true;` on an entry to include later deployments. An entry without a modification page uses the deployment timestamp and must not track models or settings.
 
@@ -122,17 +122,17 @@ Install `spatie/laravel-settings` version 3.10.2 or newer in the 3.x series. Set
 public const array TRACKED_SETTINGS = [SiteSettings::class];
 ```
 
-Each tracked settings class must implement `SkyRaptor\LaravelSitemap\Settings\TrackedSettings` and use `SkyRaptor\LaravelSitemap\Settings\TracksSitemapSettings`. Tracked settings must use Spatie's database repository on Laravel's default database connection.
+Each tracked settings class must implement `SkyRaptor\LaravelSitemap\Contracts\TrackedSettings` and use `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapSettings`. Tracked settings must use Spatie's database repository on Laravel's default database connection.
 
 The optional integration replaces Spatie's settings cache factory and event subscriber so cached tracked settings are checked against committed page revisions. Untracked settings keep the normal cache behavior. If settings caching is enabled, deploy this integration to all web, worker and scheduler processes together: old processes cannot understand the revisioned cache format. Existing unversioned cached tracked settings are ignored.
 
 ### Other changes and page caches
 
-For changes that cannot be observed through individual model saves or settings saves, call `SitemapChanges::record(['blog'])` inside the same database transaction as the change. Direct SQL, bulk Eloquent updates or deletes, and muted model events are not automatically tracked.
+For changes that cannot be observed through individual model saves or settings saves, call `SkyRaptor\LaravelSitemap\Services\SitemapChanges::record(['blog'])` inside the same database transaction as the change. Direct SQL, bulk Eloquent updates or deletes, and muted model events are not automatically tracked.
 
-For application page data cached with tags, `PageCache::remember($page, $key, $tags, $callback)` uses a per-page database revision and a one-day TTL. This prevents a delayed stale cache write from becoming the current page cache. It uses the default cache store, which must support tags. It bypasses the cache within database transactions.
+For application page data cached with tags, `SkyRaptor\LaravelSitemap\Support\PageCache::remember($page, $key, $tags, $callback)` uses a per-page database revision and a one-day TTL. This prevents a delayed stale cache write from becoming the current page cache. It uses the default cache store, which must support tags. It bypasses the cache within database transactions.
 
-Media mapping is application-specific: override `usesMedia(int|string $id)` on entries and call `app(LaravelSitemap::class)->mediaChanged($id)` from the application's media event listeners. This is best-effort: file storage and the database cannot commit atomically, so a crash between a file write and its event can be missed. Recovery cannot detect changes that were never recorded.
+Media mapping is application-specific: override `usesMedia(int|string $id)` on entries and call `app(SkyRaptor\LaravelSitemap\Services\LaravelSitemap::class)->mediaChanged($id)` from the application's media event listeners. This is best-effort: file storage and the database cannot commit atomically, so a crash between a file write and its event can be missed. Recovery cannot detect changes that were never recorded.
 
 On cold start, model timestamps cannot reconstruct earlier deletions or unpublishing. For manual database integrations, ensure the underlying data and sitemap records use the same default database connection.
 

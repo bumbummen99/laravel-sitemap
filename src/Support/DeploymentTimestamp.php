@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace SkyRaptor\LaravelSitemap;
+namespace SkyRaptor\LaravelSitemap\Support;
 
 use Carbon\CarbonInterface;
 use Illuminate\Support\Carbon;

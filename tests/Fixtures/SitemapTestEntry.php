@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Tests\Fixtures;
 
-use SkyRaptor\LaravelSitemap\SitemapEntry;
+use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
 
 class SitemapTestEntry extends SitemapEntry
 {

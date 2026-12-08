@@ -25,10 +25,10 @@ Use this skill when a Laravel application needs to integrate the Laravel Sitemap
 ### 2. Configure entries and tracking
 
 - Publish `laravel-sitemap-config` and `laravel-sitemap-migrations`; run migrations.
-- Register explicit `SitemapEntry` classes in `laravel-sitemap.entries`. Define `getUrl()`, `MODIFICATION_PAGE`, and tracked models; add `TracksSitemapChanges` to those models.
+- Register explicit `SkyRaptor\LaravelSitemap\Entries\SitemapEntry` classes in `laravel-sitemap.entries`. Define `getUrl()`, `MODIFICATION_PAGE`, and tracked models; add `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges` to those models.
 - Override `trackedModelQueries()` only for constrained cold-start queries and `shouldTrackModelChange()` for conditional model events.
-- For Spatie Settings, explicitly enable `settings_integration`, declare tracked settings, and use the package's `TrackedSettings` interface and `TracksSitemapSettings` trait.
-- For application-specific media events, override `usesMedia()` and call `app(LaravelSitemap::class)->mediaChanged($id)` after the media change.
+- For Spatie Settings, explicitly enable `settings_integration`, declare tracked settings, and use `SkyRaptor\LaravelSitemap\Contracts\TrackedSettings` and `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapSettings`.
+- For application-specific media events, override `usesMedia()` and call `app(SkyRaptor\LaravelSitemap\Services\LaravelSitemap::class)->mediaChanged($id)` after the media change.
 
 ### 3. Operate the queue
 
@@ -45,7 +45,7 @@ Read before executing:
 
 ## Examples
 
-- Call `SitemapChanges::record(['blog'])` inside a database transaction for a bulk change that bypasses model events.
+- Call `SkyRaptor\LaravelSitemap\Services\SitemapChanges::record(['blog'])` inside a database transaction for a bulk change that bypasses model events.
 
 ## Anti-patterns
 

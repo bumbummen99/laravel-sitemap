@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace SkyRaptor\LaravelSitemap\Settings;
+namespace SkyRaptor\LaravelSitemap\Contracts;
 
 interface TrackedSettings
 {

@@ -10,10 +10,10 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
-use SkyRaptor\LaravelSitemap\LaravelSitemap;
-use SkyRaptor\LaravelSitemap\PageCache;
-use SkyRaptor\LaravelSitemap\SitemapChanges;
-use SkyRaptor\LaravelSitemap\SitemapObserver;
+use SkyRaptor\LaravelSitemap\Observers\SitemapObserver;
+use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
+use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
+use SkyRaptor\LaravelSitemap\Support\PageCache;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
 

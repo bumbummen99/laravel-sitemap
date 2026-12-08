@@ -2,12 +2,10 @@
 
 declare(strict_types=1);
 
-namespace SkyRaptor\LaravelSitemap\Settings;
+namespace SkyRaptor\LaravelSitemap\Support;
 
 use Illuminate\Support\Facades\DB;
-use LogicException;
-use SkyRaptor\LaravelSitemap\LaravelSitemap;
-use SkyRaptor\LaravelSitemap\Models\PageModification;
+use SkyRaptor\LaravelSitemap\Contracts\TrackedSettings;
 use Spatie\LaravelSettings\Exceptions\CouldNotUnserializeSettings;
 use Spatie\LaravelSettings\Settings;
 use Spatie\LaravelSettings\SettingsCache;
@@ -34,7 +32,7 @@ class RevisionedSettingsCache extends SettingsCache
             throw new CouldNotUnserializeSettings;
         }
 
-        if ($settings instanceof TrackedSettings && $settings->sitemapCacheRevision() === self::revision($settingsClass)) {
+        if ($settings instanceof TrackedSettings && $settings->sitemapCacheRevision() === TrackedSettingsRevision::for($settingsClass)) {
             return $settings;
         }
 
@@ -46,15 +44,7 @@ class RevisionedSettingsCache extends SettingsCache
     /** @param class-string<Settings> $settingsClass */
     public static function revision(string $settingsClass): string
     {
-        $pages = app(LaravelSitemap::class)->pagesForSettings($settingsClass);
-
-        if ($pages === []) {
-            throw new LogicException("No sitemap pages track settings {$settingsClass}.");
-        }
-
-        $versions = PageModification::query()->useWritePdo()->whereIn('page', $pages)->pluck('cache_version', 'page');
-
-        return implode('|', array_map(fn (string $page): string => $page.':'.($versions[$page] ?? 0), $pages));
+        return TrackedSettingsRevision::for($settingsClass);
     }
 
     /** @param class-string<Settings> $settingsClass */

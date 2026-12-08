@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace SkyRaptor\LaravelSitemap\Settings;
+namespace SkyRaptor\LaravelSitemap\Support;
 
 use Spatie\LaravelSettings\SettingsCache;
 use Spatie\LaravelSettings\Support\SettingsCacheFactory;

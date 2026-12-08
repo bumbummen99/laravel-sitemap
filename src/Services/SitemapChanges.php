@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace SkyRaptor\LaravelSitemap;
+namespace SkyRaptor\LaravelSitemap\Services;
 
 use Illuminate\Support\Facades\DB;
 use LogicException;

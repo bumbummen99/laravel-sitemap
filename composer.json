@@ -92,7 +92,7 @@
     "extra": {
         "laravel": {
             "providers": [
-                "SkyRaptor\\LaravelSitemap\\LaravelSitemapServiceProvider"
+                "SkyRaptor\\LaravelSitemap\\Providers\\LaravelSitemapServiceProvider"
             ],
             "aliases": {
                 "LaravelSitemap": "SkyRaptor\\LaravelSitemap\\Facades\\LaravelSitemap"

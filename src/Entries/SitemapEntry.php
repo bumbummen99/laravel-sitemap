@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace SkyRaptor\LaravelSitemap;
+namespace SkyRaptor\LaravelSitemap\Entries;
 
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
@@ -45,13 +45,46 @@ abstract class SitemapEntry
             return $lastDeployment;
         }
 
-        $modified = PageModification::query()->useWritePdo()->whereKey(static::MODIFICATION_PAGE)->first()?->last_modified_at;
+        $modified = $this->recordedModificationDate();
 
         if ($modified !== null) {
             return static::UPDATED_ON_DEPLOYMENT ? $modified->max($lastDeployment) : $modified;
         }
 
+        return $this->latestTrackedModelModification($lastDeployment);
+    }
+
+    private function recordedModificationDate(): ?CarbonInterface
+    {
+        return PageModification::query()
+            ->useWritePdo()
+            ->whereKey(static::MODIFICATION_PAGE)
+            ->first()
+            ?->last_modified_at;
+    }
+
+    private function latestTrackedModelModification(CarbonInterface $lastDeployment): CarbonInterface
+    {
         $latest = $lastDeployment;
+        $queriesByModel = $this->trackedModelQueriesByModel();
+
+        foreach (static::TRACKED_MODELS as $model) {
+            $updated = ($queriesByModel[$model] ?? $model::query())
+                ->useWritePdo()
+                ->latest('updated_at')
+                ->value('updated_at');
+
+            if ($updated !== null) {
+                $latest = $latest->max($updated);
+            }
+        }
+
+        return $latest;
+    }
+
+    /** @return array<class-string<Model>, Builder<covariant Model>> */
+    private function trackedModelQueriesByModel(): array
+    {
         $customQueries = [];
 
         foreach ($this->trackedModelQueries() as $query) {
@@ -64,15 +97,7 @@ abstract class SitemapEntry
             $customQueries[$model] = $query;
         }
 
-        foreach (static::TRACKED_MODELS as $model) {
-            $updated = ($customQueries[$model] ?? $model::query())->useWritePdo()->latest('updated_at')->value('updated_at');
-
-            if ($updated !== null) {
-                $latest = $latest->max($updated);
-            }
-        }
-
-        return $latest;
+        return $customQueries;
     }
 
     /** @return list<Builder<covariant Model>> */

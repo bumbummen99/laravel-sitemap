@@ -2,9 +2,11 @@
 
 declare(strict_types=1);
 
-namespace SkyRaptor\LaravelSitemap;
+namespace SkyRaptor\LaravelSitemap\Observers;
 
 use Illuminate\Database\Eloquent\Model;
+use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
+use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 
 class SitemapObserver
 {

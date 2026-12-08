@@ -10,10 +10,8 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Cache;
 use RuntimeException;
-use SkyRaptor\LaravelSitemap\DeploymentTimestamp;
-use SkyRaptor\LaravelSitemap\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
-use Spatie\Sitemap\Sitemap;
+use SkyRaptor\LaravelSitemap\Services\SitemapRenderer;
 
 class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
 {
@@ -40,14 +38,9 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
         $store->lock('sitemap:generate', 120)->block(1, function () use ($cache): void {
             $version = SitemapRebuild::query()->useWritePdo()->whereKey(1)->value('requested_version') ?? 0;
-            $sitemap = Sitemap::create();
-            $deployment = DeploymentTimestamp::get();
+            $sitemap = app(SitemapRenderer::class)->render();
 
-            foreach (app(LaravelSitemap::class)->entries() as $entry) {
-                $sitemap->add($entry->toUrl($deployment));
-            }
-
-            if (! $cache->forever(self::CACHE_KEY, $sitemap->render())) {
+            if (! $cache->forever(self::CACHE_KEY, $sitemap)) {
                 throw new RuntimeException('Failed to cache the sitemap.');
             }
 

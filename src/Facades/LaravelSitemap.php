@@ -7,12 +7,12 @@ namespace SkyRaptor\LaravelSitemap\Facades;
 use Illuminate\Support\Facades\Facade;
 
 /**
- * @see \SkyRaptor\LaravelSitemap\LaravelSitemap
+ * @see \SkyRaptor\LaravelSitemap\Services\LaravelSitemap
  */
 class LaravelSitemap extends Facade
 {
     protected static function getFacadeAccessor(): string
     {
-        return \SkyRaptor\LaravelSitemap\LaravelSitemap::class;
+        return \SkyRaptor\LaravelSitemap\Services\LaravelSitemap::class;
     }
 }

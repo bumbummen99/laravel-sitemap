@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Tests\Fixtures;
 
-use SkyRaptor\LaravelSitemap\Settings\TrackedSettings;
-use SkyRaptor\LaravelSitemap\Settings\TracksSitemapSettings;
+use SkyRaptor\LaravelSitemap\Concerns\TracksSitemapSettings;
+use SkyRaptor\LaravelSitemap\Contracts\TrackedSettings;
 use Spatie\LaravelSettings\Settings;
 
 class FixtureSettings extends Settings implements TrackedSettings

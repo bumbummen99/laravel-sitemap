@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Tests\Fixtures;
 
 use Illuminate\Database\Eloquent\Model;
-use SkyRaptor\LaravelSitemap\TracksSitemapChanges;
+use SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges;
 
 class SitemapTestModel extends Model
 {
