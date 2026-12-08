@@ -14,7 +14,7 @@ interface TrackedSitemapEntry extends SitemapEntry
     /** @return list<class-string> */
     public function trackedSettings(): array;
 
-    /** The model observer passes `saved` or `deleted`. */
+    /** @param 'created'|'updated'|'deleted' $event */
     public function shouldTrackModelChange(Model $model, string $event): bool;
 
     public function usesMedia(int|string $id): bool;

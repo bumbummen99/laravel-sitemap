@@ -36,8 +36,11 @@ composer lint
 
 ## Rebuild lifecycle
 
-1. **Record the change.** `SitemapChanges::record()` advances the affected page
-   revisions and records a pending rebuild in the same database transaction.
+1. **Record the change.** The `TracksSitemapChanges` model concern listens for
+   creates, updates, and deletes and maps them to pages through the configured
+   entries. The provider does not resolve entries when Laravel boots.
+   `SitemapChanges::record()` advances those page revisions and records a
+   pending rebuild in the same database transaction.
    An empty page list does nothing; `requestFullRebuild()` advances the full
    rebuild revision. The job is dispatched only after commit.
 2. **Render stale entries.** `GenerateSitemap` takes the generation lock and

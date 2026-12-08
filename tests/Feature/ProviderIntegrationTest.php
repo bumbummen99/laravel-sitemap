@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Tests\Feature;
 
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
+use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
@@ -46,6 +48,75 @@ class ProviderIntegrationTest extends TestCase
         Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
 
         $this->get('/sitemap.xml')->assertOk()->assertDontSee($url, false);
+    }
+
+    public function test_a_tracked_model_subclass_refreshes_the_sitemap(): void
+    {
+        Queue::fake([GenerateSitemap::class]);
+        $model = (new class extends SitemapTestModel {})->newQuery()->create(['published' => true]);
+
+        Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
+
+        $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/blog/'.$model->getKey(), false);
+    }
+
+    public function test_model_writes_need_no_sitemap_configuration(): void
+    {
+        config(['laravel-sitemap.entries' => []]);
+        Queue::fake([GenerateSitemap::class]);
+
+        $model = SitemapTestModel::query()->create(['published' => true]);
+
+        $this->assertTrue($model->exists);
+        Queue::assertNotPushed(GenerateSitemap::class);
+        expect(fn () => Bus::dispatchNow(new GenerateSitemap))
+            ->toThrow(LogicException::class, 'Configure at least one sitemap entry.');
+    }
+
+    public function test_model_counters_only_request_a_rebuild_within_a_transaction(): void
+    {
+        $model = SitemapTestModel::withoutEvents(fn () => SitemapTestModel::query()->create(['published' => false]));
+        Queue::fake([GenerateSitemap::class]);
+
+        $model->increment('published');
+        Queue::assertNotPushed(GenerateSitemap::class);
+
+        DB::transaction(function () use ($model): void {
+            $model->decrement('published');
+            Queue::assertNotPushed(GenerateSitemap::class);
+        });
+
+        Queue::assertPushed(GenerateSitemap::class);
+    }
+
+    #[DataProvider('priorWrites')]
+    public function test_saving_an_unchanged_model_does_not_invalidate_the_sitemap(bool $update): void
+    {
+        Queue::fake([GenerateSitemap::class]);
+
+        if ($update) {
+            $created = SitemapTestModel::withoutEvents(fn () => SitemapTestModel::query()->create(['published' => false]));
+            $model = SitemapTestModel::query()->findOrFail($created->getKey());
+            $model->update(['published' => true]);
+        } else {
+            $model = SitemapTestModel::query()->create(['published' => true]);
+        }
+
+        Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
+        PageCache::remember('posts', 'posts-page', ['pages'], fn () => 'published');
+
+        Queue::fake([GenerateSitemap::class]);
+        $model->save();
+
+        $this->assertSame('published', PageCache::remember('posts', 'posts-page', ['pages'], fn () => 'invalidated'));
+        $this->artisan('sitemap:recover')->assertSuccessful();
+        Queue::assertNotPushed(GenerateSitemap::class);
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function priorWrites(): array
+    {
+        return ['after creation' => [false], 'after update' => [true]];
     }
 
     #[DataProvider('modelOperations')]

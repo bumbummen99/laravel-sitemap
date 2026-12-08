@@ -80,8 +80,7 @@ class BlogEntry extends SitemapEntry
     public function shouldTrackModelChange(Model $model, string $event): bool
     {
         return $model instanceof Post && (
-            $model->wasChanged('published')
-            || ($model->published && ($event === 'deleted' || $model->wasRecentlyCreated || $model->wasChanged()))
+            $model->published || ($event === 'updated' && $model->wasChanged('published'))
         );
     }
 }
@@ -96,7 +95,7 @@ List entry classes in `config/laravel-sitemap.php`:
 'max_tags_per_sitemap' => 50000,
 ```
 
-Each tracked Eloquent model must use `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges`. The package registers observers for configured models. The trait wraps individual saves and deletes in a transaction so the page timestamp and rebuild request commit with the change. Use `shouldTrackModelChange()` when only some changes affect a page; it receives `saved` or `deleted`. For a model without a custom query, cold-start timestamps use its latest `updated_at` automatically.
+Each tracked Eloquent model must use `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges`. The concern listens for `created`, `updated`, and `deleted` inside database transactions and wraps individual saves and deletes in a transaction automatically. This lets the page timestamp and rebuild request commit with the change. An unchanged save does not request a rebuild. Override `shouldTrackModelChange()` on the entry to filter the model and event. For a model without a custom query, cold-start timestamps use its latest `updated_at` automatically.
 
 For individual URLs per model, use `EloquentSitemapEntry` and return a filtered Eloquent query. The query is iterated in chunks of 1,000 records, and each URL uses that model's `updated_at` as `lastmod` (or the deployment timestamp if it is missing). If the model implements Spatie's `Sitemapable`, its `toSitemapTag()` is used automatically, including any extra tags on its `Url`:
 
@@ -191,7 +190,7 @@ When settings caching is enabled, tracked settings are checked against committed
 
 ### Other changes and page caches
 
-For changes that cannot be observed through individual model saves or settings saves, call `SkyRaptor\LaravelSitemap\Services\SitemapChanges::record(['blog'])` inside the same database transaction as the change. Direct SQL, bulk Eloquent updates or deletes, and muted model events are not automatically tracked.
+Wrap other writes that emit model events, such as instance `increment()` or `decrement()`, in a transaction to track them. For direct SQL, bulk Eloquent updates or deletes, and muted model events, call `SkyRaptor\LaravelSitemap\Services\SitemapChanges::record(['blog'])` inside the same database transaction as the change.
 
 An empty list records nothing. To explicitly rebuild every entry, use `SitemapChanges::requestFullRebuild()` or run `php artisan sitemap:generate`.
 

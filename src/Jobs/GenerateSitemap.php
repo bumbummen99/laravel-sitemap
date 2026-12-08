@@ -7,6 +7,7 @@ namespace SkyRaptor\LaravelSitemap\Jobs;
 use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use LogicException;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Models\PageModification;
 use SkyRaptor\LaravelSitemap\Models\SitemapEntryResult;
@@ -46,7 +47,13 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
         $snapshotCache->generationLock()->block(1, function () use ($sitemap, $renderer, $snapshotStore, $snapshotCache): void {
             ['requested' => $requestedVersion, 'full' => $fullVersion] = SitemapRebuild::currentVersions();
             $renderOptions = SitemapRenderOptions::fromConfiguration();
-            $entriesByKey = $this->entriesByKey($sitemap->entries());
+            $entries = $sitemap->entries();
+
+            if ($entries === []) {
+                throw new LogicException('Configure at least one sitemap entry.');
+            }
+
+            $entriesByKey = $this->entriesByKey($entries);
             $updatedResults = $this->renderStaleEntries($renderer, $entriesByKey, $fullVersion);
             $sitemaps = $snapshotStore->commitBuild(
                 array_keys($entriesByKey),

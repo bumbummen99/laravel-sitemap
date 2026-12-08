@@ -10,9 +10,7 @@ use LogicException;
 use SkyRaptor\LaravelSitemap\Console\Commands\GenerateSitemapCommand;
 use SkyRaptor\LaravelSitemap\Console\Commands\RecoverSitemapCommand;
 use SkyRaptor\LaravelSitemap\Console\Commands\SetDeploymentTimestampCommand;
-use SkyRaptor\LaravelSitemap\Contracts\TrackedSitemapEntry;
 use SkyRaptor\LaravelSitemap\Listeners\SettingsSavedListener;
-use SkyRaptor\LaravelSitemap\Observers\SitemapObserver;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Support\RevisionedSettingsCacheFactory;
 use Spatie\LaravelSettings\Events\SettingsSaved;
@@ -53,7 +51,6 @@ class LaravelSitemapServiceProvider extends ServiceProvider
         $this->loadViewsFrom(__DIR__.'/../../resources/views', 'laravel-sitemap');
 
         $this->registerSettingsListener();
-        $this->registerConfiguredModelObservers();
 
         if (! $this->app->runningInConsole()) {
             return;
@@ -66,29 +63,6 @@ class LaravelSitemapServiceProvider extends ServiceProvider
     {
         if (config('laravel-sitemap.settings_integration')) {
             Event::listen(SettingsSaved::class, [SettingsSavedListener::class, 'handle']);
-        }
-    }
-
-    private function registerConfiguredModelObservers(): void
-    {
-        if (config('laravel-sitemap.entries') === []) {
-            return;
-        }
-
-        $models = [];
-
-        foreach ($this->app->make(LaravelSitemap::class)->entries() as $entry) {
-            if (! $entry instanceof TrackedSitemapEntry) {
-                continue;
-            }
-
-            foreach ($entry->trackedModels() as $model) {
-                $models[$model] = true;
-            }
-        }
-
-        foreach (array_keys($models) as $model) {
-            $model::observe(SitemapObserver::class);
         }
     }
 

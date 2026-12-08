@@ -20,7 +20,6 @@ use Illuminate\Support\Facades\View;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Entries\EloquentSitemapEntry;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
-use SkyRaptor\LaravelSitemap\Observers\SitemapObserver;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 use SkyRaptor\LaravelSitemap\Support\PageCache;
@@ -822,7 +821,7 @@ it('recovers pending work even when a cached sitemap exists', function (): void 
 it('uses tracked model dates on cold start and recorded dates thereafter', function (): void {
     Queue::fake([GenerateSitemap::class]);
     $this->travelTo(Carbon::parse('2026-01-02 10:00:00 UTC'));
-    SitemapTestModel::query()->create();
+    SitemapTestModel::withoutEvents(fn () => SitemapTestModel::query()->create());
     $entry = new SitemapTestEntry;
     $deployment = Carbon::parse('2026-01-01 10:00:00 UTC');
 
@@ -834,7 +833,6 @@ it('uses tracked model dates on cold start and recorded dates thereafter', funct
 });
 
 it('allows a caller to roll back an observed model save', function (): void {
-    SitemapTestModel::observe(SitemapObserver::class);
     Queue::fake([GenerateSitemap::class]);
     Bus::dispatchNow(new GenerateSitemap);
     PageCache::remember('test', 'page', ['pages'], fn () => 'before');

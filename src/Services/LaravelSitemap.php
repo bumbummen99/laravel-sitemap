@@ -8,6 +8,7 @@ use Closure;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use LogicException;
+use SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Contracts\TrackedSettings;
 use SkyRaptor\LaravelSitemap\Contracts\TrackedSitemapEntry;
@@ -21,8 +22,8 @@ class LaravelSitemap
     {
         $entries = config('laravel-sitemap.entries', []);
 
-        if (! is_array($entries) || $entries === []) {
-            throw new LogicException('Configure at least one sitemap entry.');
+        if (! is_array($entries)) {
+            throw new LogicException('Sitemap entries must be configured as an array of class names.');
         }
 
         $resolved = [];
@@ -48,7 +49,10 @@ class LaravelSitemap
         return $resolved;
     }
 
-    /** @return list<string> */
+    /**
+     * @param  'created'|'updated'|'deleted'  $event
+     * @return list<string>
+     */
     public function pagesForModel(Model $model, string $event): array
     {
         return $this->trackedPages(static function (TrackedSitemapEntry $entry) use ($model, $event): bool {
@@ -109,10 +113,17 @@ class LaravelSitemap
 
     private function validateTracking(TrackedSitemapEntry $entry): void
     {
+        $models = $entry->trackedModels();
         $settingsClasses = $entry->trackedSettings();
 
-        if ($entry->modificationPage() === null && ($entry->trackedModels() !== [] || $settingsClasses !== [])) {
+        if ($entry->modificationPage() === null && ($models !== [] || $settingsClasses !== [])) {
             throw new LogicException('Missing sitemap modification page for '.$entry::class);
+        }
+
+        foreach ($models as $model) {
+            if (! in_array(TracksSitemapChanges::class, class_uses_recursive($model), true)) {
+                throw new LogicException("Tracked sitemap model {$model} must use ".TracksSitemapChanges::class.'.');
+            }
         }
 
         if ($settingsClasses !== [] && ! config('laravel-sitemap.settings_integration')) {
