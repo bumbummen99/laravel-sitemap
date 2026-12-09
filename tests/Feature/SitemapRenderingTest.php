@@ -16,6 +16,7 @@ use SkyRaptor\LaravelSitemap\Services\SitemapFiles;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 use SkyRaptor\LaravelSitemap\Services\SitemapRenderer;
 use SkyRaptor\LaravelSitemap\Services\SitemapRenderOptions;
+use SkyRaptor\LaravelSitemap\Services\TemporarySitemapStream;
 use Spatie\Sitemap\Tags\Url;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -375,4 +376,29 @@ it('renders many small child sitemaps without retaining an open handle per file'
     expect(count($files))->toBe(1201)
         ->and($files['sitemap_1199.xml'])->toContain('https://example.test/1199')
         ->and($files['sitemap_0.xml'])->toContain('https://example.test/0');
+});
+
+it('removes temporary sitemap files that killed processes left behind', function (): void {
+    $directory = sys_get_temp_dir();
+    $abandoned = $directory.DIRECTORY_SEPARATOR.'sitemap-'.bin2hex(random_bytes(16));
+    $recent = $directory.DIRECTORY_SEPARATOR.'sitemap-'.bin2hex(random_bytes(16));
+    $unrelated = $directory.DIRECTORY_SEPARATOR.'sitemap-'.bin2hex(random_bytes(4));
+
+    foreach ([$abandoned, $recent, $unrelated] as $path) {
+        file_put_contents($path, '<urlset/>');
+    }
+    touch($abandoned, time() - 7200);
+    touch($unrelated, time() - 7200);
+
+    try {
+        TemporarySitemapStream::pruneAbandoned();
+
+        expect(file_exists($abandoned))->toBeFalse()
+            ->and(file_exists($recent))->toBeTrue()
+            ->and(file_exists($unrelated))->toBeTrue();
+    } finally {
+        @unlink($abandoned);
+        @unlink($recent);
+        @unlink($unrelated);
+    }
 });

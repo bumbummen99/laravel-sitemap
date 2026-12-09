@@ -28,7 +28,7 @@ class SitemapGenerator
     /**
      * Render stale entries, then commit and publish the sitemap.
      *
-     * @return SitemapFiles|null XML files, or null if a newer request superseded this build.
+     * @return SitemapFiles|null XML files, or null if another build published first.
      *
      * @throws LockTimeoutException While another build is running.
      */
@@ -58,19 +58,21 @@ class SitemapGenerator
                 SitemapEntryResult::renderedInOrder($entryKeys, $connection->getNameWithReadWriteType(), $changedResults),
                 $options,
             );
-            $staged = $connection->transaction(function () use ($connection, $rebuild, $revision, $changedResults): ?array {
-                if ($this->lockBuild($connection, $rebuild, $revision) === null) {
-                    return null;
+            $changedResults = $this->snapshots->persistEntryData($connection, $changedResults);
+            $staged = $connection->transaction(function () use ($connection, $rebuild, $revision, $changedResults): bool {
+                if (! $this->lockBuild($connection, $revision)) {
+                    return false;
                 }
 
-                return $this->snapshots->stageCandidateResults($connection, $rebuild->requested_version, $rebuild->full_version, $changedResults);
+                $this->snapshots->stageCandidateResults($connection, $rebuild->requested_version, $rebuild->full_version, $changedResults);
+
+                return true;
             });
 
-            if ($staged === null) {
+            if (! $staged) {
                 return null;
             }
 
-            $changedResults = $staged;
             $publicationId = $this->cache->stagePublication($files);
 
             try {
@@ -83,9 +85,7 @@ class SitemapGenerator
                     $changedResults,
                     $files,
                 ): ?array {
-                    $current = $this->lockBuild($connection, $rebuild, $revision);
-
-                    if ($current === null) {
+                    if (! $this->lockBuild($connection, $revision)) {
                         return null;
                     }
 
@@ -96,7 +96,8 @@ class SitemapGenerator
                         $rebuild->full_version,
                         $changedResults,
                     );
-                    $current->complete();
+                    // Completes only the captured request, so changes recorded meanwhile stay pending.
+                    $rebuild->complete();
                     $this->snapshots->discardCandidateResults($connection, $rebuild->requested_version);
 
                     return ['revision' => $revision, 'files' => $files];
@@ -142,13 +143,14 @@ class SitemapGenerator
         });
     }
 
-    private function lockBuild(Connection $connection, SitemapRebuild $rebuild, ?int $revision): ?SitemapRebuild
+    /** Lock the request row; false when another build published since this one started. */
+    private function lockBuild(Connection $connection, ?int $revision): bool
     {
-        $current = SitemapRebuild::lockCurrent($connection);
+        SitemapRebuild::lockCurrent($connection);
 
-        // The cache lock can disappear while another worker commits the same request.
-        return $current->requested_version === $rebuild->requested_version
-            && $this->snapshots->publishedRevision($connection) === $revision ? $current : null;
+        // The cache lock can disappear while another worker commits. Changes recorded during this
+        // build do not abort it: they stay pending, and their entries render next time.
+        return $this->snapshots->publishedRevision($connection) === $revision;
     }
 
     /**

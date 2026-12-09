@@ -9,12 +9,23 @@ use RuntimeException;
 /** @internal Disk-backed buffers keep even many small child sitemaps out of PHP memory. */
 final class TemporarySitemapStream
 {
+    public const int CHUNK_BYTES = 256 * 1024;
+
+    private const string FILENAME_PREFIX = 'sitemap-';
+
+    // Far beyond any build, restore or response, so only files of killed processes qualify.
+    private const int ABANDONED_SECONDS = 3600;
+
+    private static ?int $lastPrunedAt = null;
+
     /** @var resource|null */
     private $stream = null;
 
     private ?string $temporaryPath = null;
 
     private int $length = 0;
+
+    private ?string $hash = null;
 
     /** @param resource|null $stream An existing file handle stays pinned until this object is released. */
     public function __construct(mixed $stream = null)
@@ -25,7 +36,11 @@ final class TemporarySitemapStream
             return;
         }
 
-        $path = sys_get_temp_dir().DIRECTORY_SEPARATOR.'sitemap-'.bin2hex(random_bytes(16));
+        if (self::$lastPrunedAt === null || self::$lastPrunedAt < time() - self::ABANDONED_SECONDS) {
+            self::pruneAbandoned();
+        }
+
+        $path = sys_get_temp_dir().DIRECTORY_SEPARATOR.self::FILENAME_PREFIX.bin2hex(random_bytes(16));
         $stream = fopen($path, 'x+b');
 
         if ($stream === false) {
@@ -48,6 +63,26 @@ final class TemporarySitemapStream
 
         if ($this->temporaryPath !== null && is_file($this->temporaryPath) && ! @unlink($this->temporaryPath)) {
             report(new RuntimeException('Unable to remove a temporary sitemap file.'));
+        }
+    }
+
+    /**
+     * Destructors do not run when a worker or Lambda invocation is killed, so remove the files
+     * such processes left behind. Stream creation runs this at most hourly per process.
+     */
+    public static function pruneAbandoned(): void
+    {
+        self::$lastPrunedAt = time();
+        $directory = sys_get_temp_dir();
+        $cutoff = time() - self::ABANDONED_SECONDS;
+
+        foreach (scandir($directory) ?: [] as $name) {
+            $path = $directory.DIRECTORY_SEPARATOR.$name;
+
+            if (preg_match('/\A'.self::FILENAME_PREFIX.'[a-f0-9]{32}\z/', $name) === 1
+                && ($modified = @filemtime($path)) !== false && $modified < $cutoff) {
+                @unlink($path);
+            }
         }
     }
 
@@ -85,6 +120,7 @@ final class TemporarySitemapStream
         }
 
         $this->length += $size;
+        $this->hash = null;
     }
 
     public function contents(): string
@@ -102,7 +138,8 @@ final class TemporarySitemapStream
         return $data;
     }
 
-    public static function fromPath(string $path): ?self
+    /** @param string|null $hash The content hash when already known, so it is not computed again. */
+    public static function fromPath(string $path, ?string $hash = null): ?self
     {
         $handle = @fopen($path, 'rb');
 
@@ -111,6 +148,7 @@ final class TemporarySitemapStream
         }
 
         $file = new self($handle);
+        $file->hash = $hash;
         $stat = fstat($handle);
 
         if ($stat === false) {
@@ -138,7 +176,7 @@ final class TemporarySitemapStream
 
         try {
             while (! feof($stream)) {
-                $data = fread($stream, 256 * 1024);
+                $data = fread($stream, self::CHUNK_BYTES);
 
                 if ($data === false) {
                     throw new RuntimeException('Unable to read a sitemap stream.');
@@ -155,13 +193,17 @@ final class TemporarySitemapStream
 
     public function hash(): string
     {
+        if ($this->hash !== null) {
+            return $this->hash;
+        }
+
         $hash = hash_init('xxh128');
 
         foreach ($this->chunks() as $chunk) {
             hash_update($hash, $chunk);
         }
 
-        return hash_final($hash);
+        return $this->hash = hash_final($hash);
     }
 
     public function copyTo(string $path): void

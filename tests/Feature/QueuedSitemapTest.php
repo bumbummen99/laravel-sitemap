@@ -26,6 +26,7 @@ use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
+use SkyRaptor\LaravelSitemap\Services\SitemapFiles;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 use SkyRaptor\LaravelSitemap\Support\PageCache;
@@ -1004,7 +1005,7 @@ it('keeps cached values for different pages separate even when revisions match',
         ->and($rememberTitle('news', 'Uncached news'))->toBe('News');
 });
 
-it('keeps a concurrent change pending when a generation finishes', function (): void {
+it('publishes a build and keeps a concurrent change pending for the next one', function (): void {
     Queue::fake([GenerateSitemap::class]);
     $changeDuringBuild = false;
     $entry = new CallbackSitemapEntry(function () use (&$changeDuringBuild): string {
@@ -1025,9 +1026,10 @@ it('keeps a concurrent change pending when a generation finishes', function (): 
     $changeDuringBuild = true;
     SitemapChanges::record([$entry->modificationPage()]);
     Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
-    $this->get('/sitemap.xml')->assertOk()->assertContent($published)
-        ->assertDontSee('https://example.test/previous', false);
-    expect(SitemapRebuild::hasPendingRequest())->toBeTrue();
+    // Frequent writes must not starve publication: the build still publishes what it rendered.
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/previous', false);
+    expect($published)->not->toContain('https://example.test/previous')
+        ->and(SitemapRebuild::hasPendingRequest())->toBeTrue();
 
     Queue::fake([GenerateSitemap::class]);
     $this->artisan('sitemap:recover')->assertSuccessful();
@@ -1035,6 +1037,47 @@ it('keeps a concurrent change pending when a generation finishes', function (): 
 
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/current', false)
         ->assertDontSee('https://example.test/previous', false);
+});
+
+it('writes entry data before locking the rebuild row that tracked writes update', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $queries = [];
+    DB::listen(static function (QueryExecuted $query) use (&$queries): void {
+        $queries[] = str_replace(['`', '"'], '', strtolower($query->sql));
+    });
+
+    Bus::dispatchNow(new GenerateSitemap);
+
+    $chunkWrites = array_keys(array_filter($queries, static fn (string $sql): bool => str_starts_with($sql, 'insert into sitemap_entry_chunks ')));
+    $rebuildLocks = array_keys(array_filter($queries, static fn (string $sql): bool => str_starts_with($sql, 'insert into sitemap_rebuilds ')));
+
+    expect($chunkWrites)->not->toBeEmpty()
+        ->and($rebuildLocks)->not->toBeEmpty()
+        ->and(max($chunkWrites))->toBeLessThan(min($rebuildLocks));
+});
+
+it('removes cache publications that a killed build staged but never activated', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $cache = app(SitemapSnapshotCache::class);
+    $abandoned = $cache->stagePublication(SitemapFiles::fromArray(['sitemap.xml' => '<abandoned/>']));
+    Bus::dispatchNow(new GenerateSitemap);
+
+    $this->travel(30)->minutes();
+    $recent = $cache->stagePublication(SitemapFiles::fromArray(['sitemap.xml' => '<recent/>']));
+    $this->travel(31)->minutes();
+    $this->artisan('sitemap:recover')->assertSuccessful();
+
+    expect($cache->payload($abandoned))->toBeNull()
+        ->and($cache->payload($recent)?->offsetGet('sitemap.xml'))->toBe('<recent/>');
+
+    // The active publication is never removed, however old it is.
+    $this->travel(1)->days();
+    $this->artisan('sitemap:recover')->assertSuccessful();
+
+    expect($cache->payload($recent))->toBeNull()
+        ->and($cache->cached()?->files['sitemap.xml'])->toContain('https://example.test/test');
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/test', false);
+    Queue::assertNothingPushed();
 });
 
 it('does not let a build with an expired lock overwrite a newer publication', function (): void {

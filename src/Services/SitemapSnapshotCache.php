@@ -32,6 +32,15 @@ class SitemapSnapshotCache
 
     private const string PUBLICATION_CACHE_PREFIX = 'sitemap:publication:';
 
+    private const string REGISTRY_KEY = 'sitemap:publications';
+
+    private const string REGISTRY_LOCK_KEY = 'sitemap:publications:lock';
+
+    // Far beyond the lock TTL and job timeout, so only publications of killed processes qualify.
+    private const int ABANDONED_PUBLICATION_SECONDS = 3600;
+
+    private const int CHUNK_BYTES = TemporarySitemapStream::CHUNK_BYTES;
+
     private ?Repository $repository = null;
 
     public function __construct(private readonly SitemapSnapshotStore $snapshots) {}
@@ -64,7 +73,7 @@ class SitemapSnapshotCache
 
         if ($manifest !== null) {
             $publication = new SitemapFiles;
-            $publication->expectNames(array_keys($manifest));
+            $publication->expect(array_map(fn (array $metadata): string => $metadata['hash'], $manifest));
             foreach ($manifest as $name => $metadata) {
                 if ($filename !== null && $name !== $filename) {
                     continue;
@@ -121,41 +130,61 @@ class SitemapSnapshotCache
     public function stagePublication(SitemapFiles $sitemaps): string
     {
         $publicationId = bin2hex(random_bytes(16));
-        $key = $this->publicationCacheKey($publicationId);
-
         $manifest = ['format' => 3, 'files' => []];
 
+        foreach ($sitemaps->streams() as $name => $file) {
+            $manifest['files'][$name] = [
+                'chunks' => (int) ceil($file->size() / self::CHUNK_BYTES),
+                'size' => $file->size(),
+                'hash' => $file->hash(),
+            ];
+        }
+
+        // Register before writing and store the manifest first, so the payload of a process
+        // killed mid-staging can still be found and removed by pruneAbandonedPublications().
+        $this->updateRegistry(static fn (array $registry): array => [...$registry, $publicationId => now()->getTimestamp()]);
+
         try {
+            if (! $this->cache()->forever($this->publicationCacheKey($publicationId), $manifest)) {
+                throw new RuntimeException('Failed to stage the sitemap publication.');
+            }
+
             foreach ($sitemaps->streams() as $name => $file) {
-                $manifest['files'][$name] = ['chunks' => 0, 'size' => $file->size(), 'hash' => $file->hash()];
-                $chunks = 0;
+                $index = 0;
 
                 foreach ($file->chunks() as $data) {
-                    // Count the chunk before writing it so a failed write is still cleaned up.
-                    $manifest['files'][$name]['chunks'] = $chunks + 1;
-                    $chunkKey = $this->fileChunkKey($publicationId, $name, $chunks++);
-
-                    if (! $this->cache()->forever($chunkKey, $data)) {
+                    if (! $this->cache()->forever($this->fileChunkKey($publicationId, $name, $index++), $data)) {
                         throw new RuntimeException('Failed to stage a sitemap file chunk.');
                     }
                 }
-            }
 
-            if (! $this->cache()->forever($key, $manifest)) {
-                throw new RuntimeException('Failed to stage the sitemap publication.');
-            }
-        } catch (Throwable $exception) {
-            foreach ($manifest['files'] as $name => $metadata) {
-                for ($index = 0; $index < $metadata['chunks']; $index++) {
-                    $this->cache()->forget($this->fileChunkKey($publicationId, $name, $index));
+                if ($index !== $manifest['files'][$name]['chunks']) {
+                    throw new RuntimeException('A sitemap file changed while it was staged.');
                 }
             }
-            $this->cache()->forget($key);
+        } catch (Throwable $exception) {
+            $this->discardPublication($publicationId);
 
             throw $exception;
         }
 
         return $publicationId;
+    }
+
+    /**
+     * Remove staged publications that a killed process never activated or discarded.
+     * The active publication is always kept, so this is safe to run at any time.
+     */
+    public function pruneAbandonedPublications(): void
+    {
+        $activeId = $this->storedPointer()['publication_id'] ?? null;
+        $cutoff = now()->getTimestamp() - self::ABANDONED_PUBLICATION_SECONDS;
+
+        foreach ($this->registry() as $publicationId => $stagedAt) {
+            if ($publicationId !== $activeId && $stagedAt < $cutoff) {
+                $this->discardPublication($publicationId);
+            }
+        }
     }
 
     /**
@@ -202,9 +231,39 @@ class SitemapSnapshotCache
                 }
             }
             $this->cache()->forget($key);
+            $this->updateRegistry(static function (array $registry) use ($publicationId): array {
+                unset($registry[$publicationId]);
+
+                return $registry;
+            });
         } catch (Throwable $exception) {
             report($exception);
         }
+    }
+
+    /** @param Closure(array<string, int>): array<string, int> $mutate */
+    private function updateRegistry(Closure $mutate): void
+    {
+        $this->lock(self::REGISTRY_LOCK_KEY)->block(self::RESTORE_LOCK_WAIT_SECONDS, function () use ($mutate): void {
+            if (! $this->cache()->forever(self::REGISTRY_KEY, $mutate($this->registry()))) {
+                throw new RuntimeException('Failed to record the staged sitemap publications.');
+            }
+        });
+    }
+
+    /** @return array<string, int> Staged publication IDs with the time they were staged. */
+    private function registry(): array
+    {
+        $value = $this->cache()->getStore()->get(self::REGISTRY_KEY);
+        $registry = [];
+
+        foreach (is_array($value) ? $value : [] as $publicationId => $stagedAt) {
+            if (is_string($publicationId) && preg_match('/\A[a-f0-9]{32}\z/', $publicationId) === 1 && is_int($stagedAt)) {
+                $registry[$publicationId] = $stagedAt;
+            }
+        }
+
+        return $registry;
     }
 
     public function generationLock(): Lock
@@ -440,7 +499,7 @@ class SitemapSnapshotCache
             if (! is_string($name) || preg_match('/\Asitemap(_\d+)?\.xml\z/', $name) !== 1
                 || ! is_array($metadata) || ! is_int($metadata['chunks'] ?? null)
                 || ! is_int($metadata['size'] ?? null) || $metadata['size'] < 0
-                || $metadata['chunks'] !== (int) ceil($metadata['size'] / (256 * 1024))
+                || $metadata['chunks'] !== (int) ceil($metadata['size'] / self::CHUNK_BYTES)
                 || ! is_string($metadata['hash'] ?? null)
                 || preg_match('/\A[a-f0-9]{32}\z/', $metadata['hash']) !== 1) {
                 return null;

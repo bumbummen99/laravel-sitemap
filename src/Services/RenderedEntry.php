@@ -70,7 +70,7 @@ final readonly class RenderedEntry
                         throw new RuntimeException('Install zlib to read compressed sitemap snapshots.');
                     }
 
-                    $data = @gzdecode($data, 256 * 1024);
+                    $data = @gzdecode($data, TemporarySitemapStream::CHUNK_BYTES);
 
                     if ($data === false) {
                         throw new RuntimeException('A stored sitemap chunk cannot be decompressed.');

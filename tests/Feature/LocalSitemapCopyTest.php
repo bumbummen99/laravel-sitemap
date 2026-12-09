@@ -68,6 +68,25 @@ it('installs a new publication as soon as the cache pointer moves', function ():
         ->assertDontSee('https://example.test/previous', false);
 });
 
+it('uses the stored file hash for ETags instead of hashing local files per request', function (): void {
+    Bus::dispatchNow(new GenerateSitemap);
+    $etag = $this->get('/sitemap.xml')->assertOk()->headers->get('ETag');
+    $directory = File::directories($this->localSitemapPath)[0];
+    $manifest = $directory.DIRECTORY_SEPARATOR.'.files.json';
+    $xml = File::get($directory.DIRECTORY_SEPARATOR.'sitemap.xml');
+
+    expect(json_decode(File::get($manifest), true))->toBe(['sitemap.xml' => hash('xxh128', $xml)])
+        ->and($etag)->toBe('"'.hash('xxh128', $xml).'"');
+
+    File::put($manifest, json_encode(['sitemap.xml' => str_repeat('a', 32)]));
+    $this->get('/sitemap.xml')->assertOk()->assertHeader('ETag', '"'.str_repeat('a', 32).'"');
+
+    // Copies installed by earlier versions list only file names, so their hash is computed.
+    File::put($manifest, json_encode(['sitemap.xml']));
+    $this->get('/sitemap.xml')->assertOk()->assertHeader('ETag', $etag);
+    $this->get('/sitemap_0.xml')->assertNotFound();
+});
+
 it('keeps only the newest local publications', function (): void {
     foreach (['one', 'two', 'three'] as $build) {
         $this->url = "https://example.test/{$build}";

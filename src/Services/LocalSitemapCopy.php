@@ -19,6 +19,8 @@ class LocalSitemapCopy
 
     private const string PUBLICATION_PATTERN = '/\A[a-f0-9]{32}\z/';
 
+    private const string HASH_PATTERN = '/\A[a-f0-9]{32}\z/';
+
     private const string MANIFEST_FILENAME = '.files.json';
 
     private const int RETAINED_PUBLICATIONS = 2;
@@ -34,8 +36,11 @@ class LocalSitemapCopy
             return null;
         }
 
+        $files = $this->manifest($directory);
+
         if (preg_match(self::FILENAME_PATTERN, $filename) === 1) {
-            $stream = TemporarySitemapStream::fromPath($directory.DIRECTORY_SEPARATOR.$filename);
+            // A stored hash spares warm requests from hashing the whole file for the ETag.
+            $stream = TemporarySitemapStream::fromPath($directory.DIRECTORY_SEPARATOR.$filename, $files[$filename] ?? null);
 
             if ($stream !== null) {
                 return new PublishedFile($stream);
@@ -48,9 +53,7 @@ class LocalSitemapCopy
             return null;
         }
 
-        $files = $this->manifest($directory);
-
-        return $files !== null && ! in_array($filename, $files, true)
+        return $files !== null && ! array_key_exists($filename, $files)
             ? new PublishedFile(null)
             : null;
     }
@@ -117,14 +120,14 @@ class LocalSitemapCopy
             $stream->copyTo($directory.DIRECTORY_SEPARATOR.$filename);
         }
 
-        $manifest = json_encode($files->names(), JSON_THROW_ON_ERROR);
+        $manifest = json_encode((object) $files->hashes(), JSON_THROW_ON_ERROR);
 
         if (@file_put_contents($directory.DIRECTORY_SEPARATOR.self::MANIFEST_FILENAME, $manifest) !== strlen($manifest)) {
             throw new RuntimeException('Unable to write the local sitemap file manifest.');
         }
     }
 
-    /** @return list<string>|null */
+    /** @return array<string, string|null>|null File names with their content hashes, when known. */
     private function manifest(string $directory): ?array
     {
         $contents = @file_get_contents($directory.DIRECTORY_SEPARATOR.self::MANIFEST_FILENAME);
@@ -139,12 +142,23 @@ class LocalSitemapCopy
             return null;
         }
 
-        if (! is_array($files) || ! array_is_list($files)) {
+        if (! is_array($files)) {
             return null;
         }
 
-        foreach ($files as $filename) {
-            if (! is_string($filename) || preg_match(self::FILENAME_PATTERN, $filename) !== 1) {
+        // Copies installed before hashes were stored list only the file names.
+        if (array_is_list($files)) {
+            if (array_filter($files, is_string(...)) !== $files) {
+                return null;
+            }
+
+            $files = array_fill_keys($files, null);
+        }
+
+        foreach ($files as $filename => $hash) {
+            if (! is_string($filename)
+                || preg_match(self::FILENAME_PATTERN, $filename) !== 1
+                || ($hash !== null && (! is_string($hash) || preg_match(self::HASH_PATTERN, $hash) !== 1))) {
                 return null;
             }
         }
@@ -162,7 +176,7 @@ class LocalSitemapCopy
             $this->writeMissingFile($directory, $filename, $stream);
         }
 
-        $manifest = json_encode($files->names(), JSON_THROW_ON_ERROR);
+        $manifest = json_encode((object) $files->hashes(), JSON_THROW_ON_ERROR);
         $this->writeMissingFile($directory, self::MANIFEST_FILENAME, $manifest);
     }
 

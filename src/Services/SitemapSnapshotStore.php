@@ -112,21 +112,34 @@ class SitemapSnapshotStore
     }
 
     /**
+     * Write new entry data before the build takes the rebuild lock, so tracked-model saves never
+     * wait for chunk writes. Unreferenced chunks are removed by the next committed build.
+     *
+     * @param  list<EntryResultRow>  $changedResults
+     * @return list<array{entry_key: string, source_version: int, last_modified_at: string|null, url_data: string}>
+     */
+    public function persistEntryData(Connection $connection, array $changedResults): array
+    {
+        return array_map(static function (array $result) use ($connection): array {
+            $entry = $result['url_data'];
+
+            return [
+                ...$result,
+                'url_data' => $entry instanceof RenderedEntry
+                    ? $connection->transaction(static fn (): string => $entry->persist($connection))
+                    : $entry,
+            ];
+        }, $changedResults);
+    }
+
+    /**
      * Persist rendered changes separately so a cache failure can retry without
      * replacing the currently published entry results.
      *
-     * @param  list<EntryResultRow>  $changedResults
-     * @return list<EntryResultRow>
+     * @param  list<array{entry_key: string, source_version: int, last_modified_at: string|null, url_data: string}>  $changedResults
      */
-    public function stageCandidateResults(Connection $connection, int $requestedVersion, int $fullVersion, array $changedResults): array
+    public function stageCandidateResults(Connection $connection, int $requestedVersion, int $fullVersion, array $changedResults): void
     {
-        foreach ($changedResults as &$result) {
-            if ($result['url_data'] instanceof RenderedEntry) {
-                $result['url_data'] = $result['url_data']->persist($connection);
-            }
-        }
-        unset($result);
-
         $connection->table('sitemap_entry_result_candidates')
             ->where('requested_version', '<', $requestedVersion)
             ->delete();
@@ -147,8 +160,6 @@ class SitemapSnapshotStore
                 ['full_version', 'source_version', 'last_modified_at', 'url_data'],
             );
         }
-
-        return $changedResults;
     }
 
     /**
