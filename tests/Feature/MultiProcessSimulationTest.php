@@ -442,16 +442,18 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
         $quietSince = microtime(true);
         $expected = $expectedUrls();
         do {
-            $this->assertLessThan(60, microtime(true) - $quietSince, sprintf(
-                'The fleet did not converge on the database: %d changes, %d jobs, builds by [%s], revision %s, served %s of %d; logged errors: %s',
-                DB::table('sitemap_changes')->count(),
-                DB::table('jobs')->count(),
-                implode(',', array_map(static fn (SplFileInfo $marker): string => $marker->getFilename(), File::files($run.DIRECTORY_SEPARATOR.SimulationEnvironment::BUILDING_DIRECTORY))),
-                json_encode($publishedRevision()),
-                json_encode(array_map('count', $crawl())),
-                count($expected),
-                implode(PHP_EOL, array_slice($loggedErrors(), -3)),
-            ));
+            if (microtime(true) - $quietSince >= 60) {
+                $this->fail(sprintf(
+                    'The fleet did not converge on the database: %d changes, %d jobs, builds by [%s], revision %s, served %s of %d; logged errors: %s',
+                    DB::table('sitemap_changes')->count(),
+                    DB::table('jobs')->count(),
+                    implode(',', array_map(static fn (SplFileInfo $marker): string => $marker->getFilename(), File::files($run.DIRECTORY_SEPARATOR.SimulationEnvironment::BUILDING_DIRECTORY))),
+                    json_encode($publishedRevision()),
+                    json_encode(array_map(static fn (?array $served): ?int => $served === null ? null : count($served), $crawl())),
+                    count($expected),
+                    implode(PHP_EOL, array_slice($loggedErrors(), -3)),
+                ));
+            }
             usleep(200_000);
             $superviseWorkers();
             $schedule();
