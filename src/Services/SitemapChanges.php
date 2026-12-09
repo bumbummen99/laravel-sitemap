@@ -8,8 +8,7 @@ use Illuminate\Support\Facades\DB;
 use LogicException;
 use SkyRaptor\LaravelSitemap\Enums\GenerationMode;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
-use SkyRaptor\LaravelSitemap\Models\PageModification;
-use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
+use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 
 class SitemapChanges
 {
@@ -42,11 +41,7 @@ class SitemapChanges
         }
 
         $database->transaction(function () use ($pages, $database, $full, $queued): void {
-            foreach (array_unique($pages) as $page) {
-                PageModification::record($page, $database->getName());
-            }
-
-            SitemapRebuild::recordRequest($database->getName(), $full);
+            SitemapChange::record($database->getName(), $pages, $full);
 
             if ($queued) {
                 $database->afterCommit(static fn () => GenerateSitemap::dispatch());

@@ -9,7 +9,7 @@ use Illuminate\Http\Request;
 use SkyRaptor\LaravelSitemap\Enums\GenerationMode;
 use SkyRaptor\LaravelSitemap\Http\SitemapCachePolicy;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
-use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
+use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 use SkyRaptor\LaravelSitemap\Services\PublishedFile;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 use SkyRaptor\LaravelSitemap\Services\SitemapReader;
@@ -83,7 +83,7 @@ class SitemapController
 
         $file = $this->reader->restored($filename);
 
-        if ($file === null || SitemapRebuild::hasPendingRequest()) {
+        if ($file === null || SitemapChange::hasPending()) {
             GenerateSitemap::dispatch()->afterCommit();
         }
 
@@ -115,7 +115,7 @@ class SitemapController
     private function requestState(): ?array
     {
         try {
-            return SitemapRebuild::requestState();
+            return SitemapChange::requestState();
         } catch (Throwable $exception) {
             report($exception);
 

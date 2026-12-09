@@ -10,7 +10,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Queue;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
-use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
+use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\CallbackSitemapEntry;
@@ -51,9 +51,9 @@ it('builds in the sitemap request instead of the saving request when the queue i
 
     SitemapTestModel::query()->create();
 
-    expect(SitemapRebuild::hasPendingRequest())->toBeTrue();
+    expect(SitemapChange::hasPending())->toBeTrue();
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/test', false);
-    expect(SitemapRebuild::hasPendingRequest())->toBeFalse();
+    expect(SitemapChange::hasPending())->toBeFalse();
     Queue::assertNothingPushed();
 });
 
@@ -84,7 +84,7 @@ it('serves the last published sitemap while another build holds the lock', funct
 
     try {
         $this->get('/sitemap.xml')->assertOk()->assertContent($previous);
-        expect(SitemapRebuild::hasPendingRequest())->toBeTrue();
+        expect(SitemapChange::hasPending())->toBeTrue();
     } finally {
         $lock->release();
     }
@@ -101,7 +101,7 @@ it('reports a failed build and serves the last published sitemap until a later r
 
     $this->get('/sitemap.xml')->assertOk()->assertContent($previous);
     Exceptions::assertReported(fn (RuntimeException $exception): bool => $exception->getMessage() === 'The entry failed.');
-    expect(SitemapRebuild::hasPendingRequest())->toBeTrue();
+    expect(SitemapChange::hasPending())->toBeTrue();
 
     $setUrl('https://example.test/current');
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/current', false);
@@ -126,7 +126,7 @@ it('repairs a failed post-commit publication on the next request without rerende
         Event::forget(WritingKey::class);
     }
 
-    expect(SitemapRebuild::hasPendingRequest())->toBeFalse();
+    expect(SitemapChange::hasPending())->toBeFalse();
     $setUrl('fail');
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/committed', false);
     expect(app(SitemapSnapshotCache::class)->cached()?->files['sitemap.xml'])
@@ -137,7 +137,7 @@ it('serves the cached sitemap if the database is unavailable in request mode', f
     Exceptions::fake();
     $published = $this->get('/sitemap.xml')->assertOk()->getContent();
     Event::listen(QueryExecuted::class, static function (QueryExecuted $event): void {
-        if (str_contains($event->sql, 'sitemap_rebuilds')) {
+        if (str_contains($event->sql, 'sitemap_changes')) {
             throw new RuntimeException('The database is unavailable.');
         }
     });
@@ -162,7 +162,7 @@ it('builds directly from the generate and recover commands', function (): void {
     SitemapChanges::record(['callback']);
     $this->artisan('sitemap:recover')->assertSuccessful();
 
-    expect(SitemapRebuild::hasPendingRequest())->toBeFalse()
+    expect(SitemapChange::hasPending())->toBeFalse()
         ->and(app(SitemapSnapshotCache::class)->cached()?->files['sitemap.xml'])
         ->toContain('https://example.test/current');
     Queue::assertNothingPushed();

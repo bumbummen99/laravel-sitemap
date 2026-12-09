@@ -7,7 +7,7 @@ namespace SkyRaptor\LaravelSitemap\Console\Commands;
 use Illuminate\Console\Command;
 use SkyRaptor\LaravelSitemap\Enums\GenerationMode;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
-use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
+use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 use Throwable;
@@ -20,7 +20,7 @@ class RecoverSitemapCommand extends Command
 
     public function handle(SitemapSnapshotCache $snapshotCache, SitemapGenerator $generator): int
     {
-        $pending = SitemapRebuild::hasPendingRequest();
+        $pending = SitemapChange::hasPending();
         $hasPublication = $snapshotCache->reconcile();
 
         try {

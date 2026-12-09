@@ -23,7 +23,8 @@ use Illuminate\Support\Facades\View;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Entries\EloquentSitemapEntry;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
-use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
+use SkyRaptor\LaravelSitemap\Models\PageModification;
+use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 use SkyRaptor\LaravelSitemap\Services\SitemapFiles;
@@ -1029,7 +1030,7 @@ it('publishes a build and keeps a concurrent change pending for the next one', f
     // Frequent writes must not starve publication: the build still publishes what it rendered.
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/previous', false);
     expect($published)->not->toContain('https://example.test/previous')
-        ->and(SitemapRebuild::hasPendingRequest())->toBeTrue();
+        ->and(SitemapChange::hasPending())->toBeTrue();
 
     Queue::fake([GenerateSitemap::class]);
     $this->artisan('sitemap:recover')->assertSuccessful();
@@ -1080,6 +1081,71 @@ it('removes cache publications that a killed build staged but never activated', 
     Queue::assertNothingPushed();
 });
 
+it('keeps a change pending when it commits after a build consumed a newer change', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $url = 'https://example.test/previous';
+    $lateCommit = null;
+    $entry = new CallbackSitemapEntry(function () use (&$url, &$lateCommit): string {
+        if ($lateCommit !== null) {
+            $lateCommit();
+            $lateCommit = null;
+        }
+
+        return $url;
+    });
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+
+    SitemapChanges::record(['other']);
+    $lateId = (int) DB::table('sitemap_changes')->value('id');
+    Bus::dispatchNow(new GenerateSitemap);
+    expect(PageModification::versionFor('other'))->toBe(1)
+        ->and(SitemapChange::hasPending())->toBeFalse();
+
+    SitemapChanges::record([$entry->modificationPage()]);
+    // IDs are assigned before commit, so a slower transaction can commit a lower ID during the build.
+    $lateCommit = static function () use ($lateId, $entry, &$url): void {
+        DB::table('sitemap_changes')->insert([
+            'id' => $lateId,
+            'page' => $entry->modificationPage(),
+            'full' => false,
+            'changed_at' => now()->toDateTimeString(),
+        ]);
+        $url = 'https://example.test/current';
+    };
+    Bus::dispatchNow(new GenerateSitemap);
+
+    expect(SitemapChange::hasPending())->toBeTrue()
+        ->and(PageModification::versionFor($entry->modificationPage()))->toBe(2);
+
+    Bus::dispatchNow(new GenerateSitemap);
+
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/current', false);
+    expect(SitemapChange::hasPending())->toBeFalse()
+        ->and(PageModification::versionFor($entry->modificationPage()))->toBe(2);
+});
+
+it('does not make concurrent transactions that change the same page wait for each other', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    config(['database.connections.sitemap_concurrent' => config('database.connections.testing')]);
+    $concurrent = DB::connection('sitemap_concurrent');
+    $concurrent->statement('SET SESSION innodb_lock_wait_timeout = 1');
+
+    try {
+        DB::transaction(function () use ($concurrent): void {
+            SitemapChanges::record(['blog']);
+
+            $concurrent->transaction(static function () use ($concurrent): void {
+                SitemapChange::record($concurrent->getName(), ['blog'], false);
+            });
+        });
+    } finally {
+        DB::purge('sitemap_concurrent');
+    }
+
+    expect(PageModification::versionFor('blog'))->toBe(2);
+})->skip(getenv('SITEMAP_TEST_MYSQL') !== '1', 'Row lock waits need MySQL.');
+
 it('does not let a build with an expired lock overwrite a newer publication', function (): void {
     Queue::fake([GenerateSitemap::class]);
     $firstRender = true;
@@ -1109,7 +1175,7 @@ it('does not let a build with an expired lock overwrite a newer publication', fu
     expect($publication?->files['sitemap.xml'])
         ->toContain('https://example.test/current')
         ->not->toContain('https://example.test/previous')
-        ->and(SitemapRebuild::hasPendingRequest())->toBeFalse();
+        ->and(SitemapChange::hasPending())->toBeFalse();
 });
 
 it('rejects a stale build when another worker already completed the same request', function (): void {
@@ -1175,7 +1241,7 @@ it('publishes the snapshot before a later change can supersede it', function ():
 
     expect($files['sitemap.xml'])
         ->toContain('https://example.test/current')
-        ->and(SitemapRebuild::hasPendingRequest())->toBeTrue();
+        ->and(SitemapChange::hasPending())->toBeTrue();
 
     Cache::store('sitemap')->forget(SitemapSnapshotCache::CACHE_KEY);
 
@@ -1239,7 +1305,7 @@ it('does not expose a publication when its database transaction rolls back', fun
     Event::listen(QueryExecuted::class, function (QueryExecuted $query): void {
         $sql = strtolower(ltrim($query->sql));
 
-        if (str_starts_with($sql, 'update') && str_contains($sql, 'sitemap_rebuilds')) {
+        if (str_starts_with($sql, 'delete') && str_contains($sql, 'sitemap_changes')) {
             throw new RuntimeException('Simulated database failure before commit.');
         }
     });

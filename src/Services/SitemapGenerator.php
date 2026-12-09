@@ -10,6 +10,7 @@ use Illuminate\Database\DatabaseManager;
 use LogicException;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Models\PageModification;
+use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 use SkyRaptor\LaravelSitemap\Models\SitemapEntryResult;
 use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
 use Throwable;
@@ -41,30 +42,27 @@ class SitemapGenerator
         }
 
         return $this->cache->generationLock()->block(1, function () use ($connection): ?SitemapFiles {
-            // Capture the request first: changes recorded during this build stay pending for the next one.
-            $rebuild = SitemapRebuild::current();
+            // Capture changes before reading page versions: later ones stay pending for the next build.
+            $changes = SitemapChange::capture();
             $revision = $this->snapshots->publishedRevision();
+            $fullVersion = $this->snapshots->publishedFullVersion() + ($changes->full ? 1 : 0);
             $options = SitemapRenderOptions::fromConfiguration();
             $entries = $this->entriesByKey($this->sitemap->entries());
-            $renderAll = $this->snapshots->publishedFullVersion() !== $rebuild->full_version;
+            $renderAll = $changes->full || $revision === null;
             $entryKeys = array_keys($entries);
-            $candidateResults = $this->snapshots->candidateResultsFor(
-                $rebuild->requested_version,
-                $rebuild->full_version,
-                $entryKeys,
-            );
+            $candidateResults = $this->snapshots->candidateResultsFor($changes->version(), $fullVersion, $entryKeys);
             $changedResults = $this->renderOutdatedEntries($entries, $renderAll, $candidateResults);
             $files = $this->renderer->assemble(
                 SitemapEntryResult::renderedInOrder($entryKeys, $connection->getNameWithReadWriteType(), $changedResults),
                 $options,
             );
             $changedResults = $this->snapshots->persistEntryData($connection, $changedResults);
-            $staged = $connection->transaction(function () use ($connection, $rebuild, $revision, $changedResults): bool {
+            $staged = $connection->transaction(function () use ($connection, $changes, $revision, $fullVersion, $changedResults): bool {
                 if (! $this->lockBuild($connection, $revision)) {
                     return false;
                 }
 
-                $this->snapshots->stageCandidateResults($connection, $rebuild->requested_version, $rebuild->full_version, $changedResults);
+                $this->snapshots->stageCandidateResults($connection, $changes->version(), $fullVersion, $changedResults);
 
                 return true;
             });
@@ -78,8 +76,9 @@ class SitemapGenerator
             try {
                 $published = $connection->transaction(function () use (
                     $connection,
-                    $rebuild,
+                    $changes,
                     $revision,
+                    $fullVersion,
                     $entryKeys,
                     $options,
                     $changedResults,
@@ -93,12 +92,12 @@ class SitemapGenerator
                         $connection,
                         $entryKeys,
                         $options,
-                        $rebuild->full_version,
+                        $fullVersion,
                         $changedResults,
                     );
-                    // Completes only the captured request, so changes recorded meanwhile stay pending.
-                    $rebuild->complete();
-                    $this->snapshots->discardCandidateResults($connection, $rebuild->requested_version);
+                    // Consumes only the captured changes, so changes recorded meanwhile stay pending.
+                    $changes->consume($connection);
+                    $this->snapshots->discardCandidateResults($connection, $changes->version());
 
                     return ['revision' => $revision, 'files' => $files];
                 });

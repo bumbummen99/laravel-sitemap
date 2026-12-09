@@ -4,11 +4,16 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Models;
 
-use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 
-/** @property Carbon|null $last_modified_at */
+/**
+ * Page versions and dates folded in from consumed changes; pending ones live in SitemapChange.
+ *
+ * @property Carbon|null $last_modified_at
+ */
 class PageModification extends Model
 {
     private const int VERSION_BATCH_SIZE = 500;
@@ -27,16 +32,24 @@ class PageModification extends Model
 
     public static function lastModifiedAtFor(string $page): ?Carbon
     {
-        return self::query()->useWritePdo()->find($page)?->last_modified_at;
+        $folded = self::query()->toBase()->select('last_modified_at as modified_at')->where('page', $page);
+        $pending = SitemapChange::query()->toBase()->selectRaw('max(changed_at) as modified_at')->where('page', $page);
+
+        // One statement, so a build folding pending changes meanwhile cannot hide them.
+        $modifiedAt = $folded->newQuery()->useWritePdo()->fromSub($folded->unionAll($pending), 'modifications')
+            ->max('modified_at');
+
+        return $modifiedAt === null ? null : Carbon::parse((string) $modifiedAt);
     }
 
     public static function versionFor(string $page): int
     {
-        return (int) (self::query()->useWritePdo()->whereKey($page)->value('cache_version') ?? 0);
+        return self::versionsFor([$page])[$page] ?? 0;
     }
 
     /**
-     * Return recorded versions keyed by page, omitting pages without a revision.
+     * Count the recorded changes of each page, omitting pages without any. Every committed change
+     * raises the version by one, whether or not a build has folded it in yet.
      *
      * @param  list<string>  $pages
      * @return array<array-key, int>
@@ -45,8 +58,17 @@ class PageModification extends Model
     {
         $versions = [];
 
-        foreach (array_chunk(array_unique($pages), self::VERSION_BATCH_SIZE) as $batch) {
-            foreach (self::query()->useWritePdo()->whereIn('page', $batch)->pluck('cache_version', 'page') as $page => $version) {
+        foreach (array_chunk(array_values(array_unique($pages)), self::VERSION_BATCH_SIZE) as $batch) {
+            $folded = self::query()->toBase()->select(['page', 'cache_version as page_version'])->whereIn('page', $batch);
+            $pending = SitemapChange::query()->toBase()->select('page')->selectRaw('count(*) as page_version')
+                ->whereIn('page', $batch)->groupBy('page');
+
+            // One statement, so a build folding pending changes meanwhile cannot lower a version.
+            $rows = $folded->newQuery()->useWritePdo()->fromSub($folded->unionAll($pending), 'versions')
+                ->select('page')->selectRaw('sum(page_version) as page_version')->groupBy('page')
+                ->pluck('page_version', 'page');
+
+            foreach ($rows as $page => $version) {
                 $versions[$page] = (int) $version;
             }
         }
@@ -54,21 +76,28 @@ class PageModification extends Model
         return $versions;
     }
 
-    public static function record(string $page, ?string $connection): void
+    /**
+     * Move consumed change counts and dates into the page rows. Only builds write these rows,
+     * one at a time, so recording changes never waits for their row locks.
+     *
+     * @param  array<string, array{count: int, changed_at: string}>  $pages
+     */
+    public static function fold(Connection $connection, array $pages): void
     {
-        $timestamp = Carbon::now()->toDateTimeString();
+        foreach (array_chunk(array_keys($pages), self::VERSION_BATCH_SIZE) as $batch) {
+            $connection->table('sitemap_page_modifications')->upsert(
+                array_map(static fn (string $page): array => ['page' => $page, 'cache_version' => 0], $batch),
+                ['page'],
+                ['page'],
+            );
+        }
 
-        self::on($connection)->upsert(
-            [['page' => $page, 'last_modified_at' => $timestamp]],
-            ['page'],
-            ['page'],
-        );
-
-        self::on($connection)->whereKey($page)
-            ->where(function (Builder $query) use ($timestamp): void {
-                $query->whereNull('last_modified_at')->orWhere('last_modified_at', '<', $timestamp);
-            })->update(['last_modified_at' => $timestamp]);
-
-        self::on($connection)->whereKey($page)->increment('cache_version');
+        foreach ($pages as $page => $change) {
+            $row = $connection->table('sitemap_page_modifications')->where('page', $page);
+            $row->increment('cache_version', $change['count']);
+            $row->where(function (Builder $query) use ($change): void {
+                $query->whereNull('last_modified_at')->orWhere('last_modified_at', '<', $change['changed_at']);
+            })->update(['last_modified_at' => $change['changed_at']]);
+        }
     }
 }
