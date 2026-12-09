@@ -33,6 +33,7 @@ it('creates the sitemap tables on migrate and removes them on rollback', functio
         'sitemap_entry_results',
         'sitemap_entry_result_candidates',
         'sitemap_snapshots',
+        'sitemap_entry_chunks',
     ];
 
     $this->artisan('migrate', $options)->assertSuccessful();

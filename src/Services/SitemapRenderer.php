@@ -46,9 +46,8 @@ class SitemapRenderer
      * Assemble XML files in entry order, keeping the first occurrence of each URL.
      *
      * @param  list<RenderedEntry>  $entries
-     * @return array<string, string> XML files keyed by filename.
      */
-    public function assemble(array $entries, SitemapRenderOptions $options): array
+    public function assemble(array $entries, SitemapRenderOptions $options): SitemapFiles
     {
         $maxTagsPerSitemap = $options->maxTagsPerSitemap;
         $maxBytesPerSitemap = $options->maxBytesPerSitemap;
@@ -71,7 +70,7 @@ class SitemapRenderer
             throw new LogicException('The sitemap XML wrapper exceeds the configured byte limit.');
         }
 
-        $sitemaps = [];
+        $sitemaps = new SitemapFiles;
         $chunkDates = [];
         $chunk = new TemporarySitemapStream;
         $chunk->append($header);
@@ -105,7 +104,7 @@ class SitemapRenderer
                     }
 
                     $chunk->append($footer);
-                    $sitemaps["sitemap_{$index}.xml"] = $chunk->contents();
+                    $sitemaps->add("sitemap_{$index}.xml", $chunk);
                     $chunkDates[] = $chunkDate;
                     $chunk = new TemporarySitemapStream;
                     $chunk->append($header);
@@ -129,10 +128,12 @@ class SitemapRenderer
         $chunk->append($footer);
 
         if ($chunkDates === []) {
-            return ['sitemap.xml' => $chunk->contents()];
+            $sitemaps->add('sitemap.xml', $chunk);
+
+            return $sitemaps;
         }
 
-        $sitemaps['sitemap_'.count($chunkDates).'.xml'] = $chunk->contents();
+        $sitemaps->add('sitemap_'.count($chunkDates).'.xml', $chunk);
         $chunkDates[] = $chunkDate;
         $indexEntries = [];
 
@@ -152,7 +153,9 @@ class SitemapRenderer
             throw new LogicException('The sitemap index exceeds the configured byte limit.');
         }
 
-        $sitemaps['sitemap.xml'] = $index;
+        $indexStream = new TemporarySitemapStream;
+        $indexStream->append($index);
+        $sitemaps->add('sitemap.xml', $indexStream);
 
         return $sitemaps;
     }

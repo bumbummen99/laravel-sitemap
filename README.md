@@ -6,7 +6,7 @@
     <a href="https://packagist.org/packages/skyraptor/laravel-sitemap"><img src="https://img.shields.io/packagist/v/skyraptor/laravel-sitemap.svg?style=flat-square" alt="Packagist"></a>
     <a href="https://packagist.org/packages/skyraptor/laravel-sitemap"><img src="https://img.shields.io/packagist/php-v/skyraptor/laravel-sitemap.svg?style=flat-square" alt="PHP from Packagist"></a>
     <a href="https://packagist.org/packages/skyraptor/laravel-sitemap"><img src="https://badge.laravel.cloud/badge/skyraptor/laravel-sitemap?style=flat" alt="Laravel versions"></a>
-    <a href="https://github.com/skyraptor/laravel-sitemap/actions"><img alt="GitHub Workflow Status (master)" src="https://img.shields.io/github/actions/workflow/status/skyraptor/laravel-sitemap/tests.yml?branch=master&label=Tests&style=flat-square"></a>
+    <a href="https://github.com/bumbummen99/laravel-sitemap/actions"><img alt="GitHub Workflow Status (master)" src="https://img.shields.io/github/actions/workflow/status/bumbummen99/laravel-sitemap/tests.yml?branch=master&label=Tests&style=flat-square"></a>
     <a href="https://packagist.org/packages/skyraptor/laravel-sitemap"><img src="https://img.shields.io/packagist/dt/skyraptor/laravel-sitemap.svg?style=flat-square" alt="Total Downloads"></a>
 </p>
 
@@ -14,7 +14,7 @@ Incremental sitemap generation with durable change tracking, on a queue worker o
 
 ## Installation
 
-The package requires PHP's zlib extension to compress stored sitemap entry data. Install via Composer:
+Install via Composer. PHP's zlib extension is optional; when installed, it reduces stored sitemap entry data:
 
 ```bash
 composer require skyraptor/laravel-sitemap
@@ -40,6 +40,8 @@ php artisan vendor:publish --tag="laravel-sitemap-config"
 php artisan vendor:publish --tag="laravel-sitemap-migrations"
 php artisan migrate
 ```
+
+On upgrades, publish and run new migrations before restarting workers. Existing snapshots remain readable; a full build rewrites their entry data into bounded chunks.
 
 ## Usage
 
@@ -90,6 +92,7 @@ List entry classes in `config/laravel-sitemap.php`:
 'entries' => [BlogEntry::class],
 'generation' => 'auto',
 'cache_store' => 'redis',
+'compression' => true,
 'local_copy' => ['enabled' => true, 'path' => null], 'stylesheet_url' => 'https://example.test/sitemap.xsl',
 'max_tags_per_sitemap' => 50000,
 'max_bytes_per_sitemap' => 50000000,
@@ -154,15 +157,15 @@ In queue mode, if neither the runtime cache nor a persisted snapshot exists yet,
 
 ### Serving path
 
-Each build stores its XML in the sitemap cache under a new, immutable key, then switches a small pointer to it. Every web server or container also keeps a local copy of the active sitemap, in `storage/framework/sitemap` by default:
+Each build stages immutable, bounded XML chunks and a file manifest in the sitemap cache, then switches a small pointer after the database commits. Every web server or container also keeps a local copy of the active sitemap, in `storage/framework/sitemap` by default:
 
 1. A warm request reads only the small pointer from the cache and streams the requested file from local disk. It runs no database query and transfers no XML from the cache.
-2. When the pointer names a publication this server has not seen yet, it fetches the XML from the cache once and installs it locally. A new sitemap therefore reaches every server on its next request; no file needs to be cleared.
+2. When the pointer names a publication this server has not seen yet, it fetches only the requested file's chunks and installs that file locally. Other children are installed when requested. A new sitemap therefore reaches every server on its next request; no file needs to be cleared.
 3. When the cache is cold, the sitemap is restored from the database and the cache is warmed again. A cold read never replaces a newer publication.
 
 The cache holds no state that the database cannot rebuild, so it may be flushed, run without persistence or swapped for another endpoint. `sitemap:recover` republishes the committed sitemap if the cache revision differs from the database or the XML payload is missing. Run it after restoring a database backup, before reopening traffic, to replace a cache publication left over from after the backup. With Redis, recovery checks for the payload without downloading it.
 
-Local copies are written to a temporary directory and moved into place atomically, so concurrent requests and processes never see partial files. Each server keeps the two newest publications and deletes older ones. Disk usage is about twice the sitemap's size. Local copies are an optimization only. If the directory is not writable, the failure is reported and requests are served from the cache instead. Set `local_copy.path` to use another directory, or set `local_copy.enabled` to `false` to always read the XML from the cache. Leave `path` as `null` on Laravel Vapor, so that the copy is written to Vapor's writable `/tmp` storage at runtime.
+Local copies are written to a temporary directory and moved into place atomically, so concurrent requests and processes never see partial files. Each server keeps the two newest publications and deletes older ones. Retained local copies use up to about twice the sitemap's size, excluding in-flight temporary files. Local copies are an optimization only. If the directory is not writable, the failure is reported and requests are served from the cache instead. Set `local_copy.path` to use another directory, or set `local_copy.enabled` to `false` to always read the XML from the cache. Leave `path` as `null` on Laravel Vapor, so that the copy is written to Vapor's writable `/tmp` storage at runtime.
 
 ### HTTP caching
 
@@ -202,7 +205,13 @@ Schedule::command('sitemap:recover')->everyMinute();
 
 In queue mode, run the scheduler and asynchronous queue workers continuously. Recovery requeues missing or pending work, including a failed post-commit dispatch or exhausted retries. Monitor queue and scheduler errors. Workers must enforce the job's 90-second timeout, and the queue retry or visibility timeout must exceed it. In request mode, recovery builds pending changes directly, so crawlers rarely wait for a rebuild; it is optional but recommended.
 
-All web, worker and scheduler processes must share the configured sitemap cache store, a shared default cache store supporting atomic locks, and the default database connection. The sitemap store must also support atomic locks. The default sitemap store is Redis. Each publication is cached as one value, so the store must accept values as large as your sitemap XML. Servers fetch that value only when a publication is new to them. If the cache rejects the value, cold reads still serve the stored sitemap from the database, but every cold read pays for assembling it. Large builds and cold restores spill intermediate buffers to PHP's system temporary directory, which must be writable. The final publication and stored entry data still need to fit in memory; test both generation and cold recovery with your largest expected sitemap. Page revisions and dynamic entry queries read from the primary database, not a lagging replica, so fresh revisions cannot be paired with stale URL data.
+All web, worker and scheduler processes must share the configured sitemap cache store, a shared default cache store supporting atomic locks, and the default database connection. The sitemap store must also support atomic locks. The default sitemap store is Redis. XML cache values are at most 256 KiB, with a separate manifest proportional to the number of files. If the cache rejects a publication, cold reads still serve the committed database snapshot, but subsequent cold reads pay for assembling it again. With Redis, recovery checks chunk existence without transferring XML.
+
+New entry data is persisted in checksummed 256 KiB chunks, independently of compression. Generation, cold recovery and HTTP responses use disk-backed streams rather than accumulating the complete publication in PHP memory, including image, video, news and alternate-language metadata. Provide a writable PHP temporary directory with space for entry records, assembled XML and concurrent builds/restores, in addition to retained local copies. Completed temporary files are closed and reopened as needed rather than holding one descriptor per child. Memory still grows with unique URL deduplication keys, entry/file manifests, and the largest individual URL fragment; custom entries must yield URLs rather than first collecting every tag in an array. Test your largest workload against production memory, disk and timeout limits. Response-buffering middleware can defeat HTTP streaming.
+
+`compression` defaults to `true`: persisted chunks use gzip only when zlib is available, otherwise they are stored uncompressed. Set it to `false` on every process if any reader lacks zlib. Already-compressed snapshots still require zlib to read; before removing the extension, disable compression and complete a full build using a zlib-enabled worker. Legacy unchunked snapshots remain readable but retain their old memory requirements until rebuilt. Compression changes storage size, not publication or recovery guarantees.
+
+Page revisions and dynamic entry queries read from the primary database, not a lagging replica, so fresh revisions cannot be paired with stale URL data.
 
 ### Hosting on Laravel Forge, Laravel Cloud and Laravel Vapor
 
@@ -212,7 +221,7 @@ The default local copy suits all three platforms. On Forge it lives in the site'
 
 **Laravel Cloud:** use queue mode with a managed queue or a queue worker, and enable the scheduler. Keep worker clusters that process sitemap jobs awake rather than sleeping with the app cluster. Flex managed queues expect jobs to finish within 90 seconds, which matches the job timeout; use the Pro class for sitemaps that take longer to build. Point `cache_store` at a Laravel KV (Redis-compatible) store or the `database` cache store.
 
-**Laravel Vapor:** Vapor's default DynamoDB cache limits items to 400 KB, which a sitemap with a few thousand URLs exceeds. Set `cache_store` to an attached Redis cache or the `database` cache store (create Laravel's `cache` and `cache_locks` tables). Local copies count against the function's `tmp-storage` (512 MB by default). Use queue mode with SQS and set `queue-timeout` in `vapor.yml` above 90 seconds. API Gateway limits HTTP requests to 30 seconds, so request mode suits only sitemaps that rebuild well within that. Vapor runs the scheduler for you.
+**Laravel Vapor:** prefer an attached Redis cache or the `database` cache store (create Laravel's `cache` and `cache_locks` tables). XML is chunked below DynamoDB's 400 KB item limit, but large file manifests, total storage and lock behavior still need validation before choosing another store. Local copies and build/restore temporary files count against the function's `tmp-storage` (512 MB by default); increase it for media-heavy sitemaps. Use queue mode with SQS and set `queue-timeout` in `vapor.yml` above 90 seconds. API Gateway limits HTTP requests to 30 seconds, so request mode suits only sitemaps that rebuild well within that. Vapor runs the scheduler for you.
 
 ### Settings integration
 

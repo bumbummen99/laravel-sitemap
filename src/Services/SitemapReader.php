@@ -30,7 +30,7 @@ class SitemapReader
             return $file;
         }
 
-        $files = $this->cache->payload($publicationId);
+        $files = $this->cache->payload($publicationId, $filename);
 
         if ($files === null) {
             return null;

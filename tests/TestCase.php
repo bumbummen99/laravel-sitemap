@@ -6,11 +6,14 @@ namespace SkyRaptor\LaravelSitemap\Tests;
 
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Filesystem\Filesystem;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Testing\TestResponse;
 use Orchestra\Testbench\TestCase as Orchestra;
 use SkyRaptor\LaravelSitemap\Providers\LaravelSitemapServiceProvider;
 use Spatie\Sitemap\SitemapServiceProvider;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 abstract class TestCase extends Orchestra
 {
@@ -22,7 +25,7 @@ abstract class TestCase extends Orchestra
         $app['config']->set('laravel-sitemap.generation', 'queue');
 
         // Isolate each test's local copies: snapshot revisions and publications restart with the database.
-        $this->localSitemapPath = sys_get_temp_dir().DIRECTORY_SEPARATOR.'laravel-sitemap-'.bin2hex(random_bytes(8));
+        $this->localSitemapPath = __DIR__.DIRECTORY_SEPARATOR.'.sitemap-'.bin2hex(random_bytes(8));
         $app['config']->set('laravel-sitemap.local_copy.path', $this->localSitemapPath);
 
         if (getenv('SITEMAP_TEST_MYSQL') === '1') {
@@ -42,9 +45,21 @@ abstract class TestCase extends Orchestra
 
     protected function tearDown(): void
     {
-        (new Filesystem)->deleteDirectory($this->localSitemapPath);
+        try {
+            parent::tearDown();
+        } finally {
+            if (isset($this->localSitemapPath)
+                && dirname($this->localSitemapPath) === __DIR__
+                && preg_match('/\A\.sitemap-[a-f0-9]{16}\z/', basename($this->localSitemapPath)) === 1) {
+                $files = new Filesystem;
 
-        parent::tearDown();
+                if (is_link($this->localSitemapPath) || is_file($this->localSitemapPath)) {
+                    $files->delete($this->localSitemapPath);
+                } else {
+                    $files->deleteDirectory($this->localSitemapPath);
+                }
+            }
+        }
     }
 
     protected function getPackageProviders($app): array
@@ -53,6 +68,27 @@ abstract class TestCase extends Orchestra
             SitemapServiceProvider::class,
             LaravelSitemapServiceProvider::class,
         ];
+    }
+
+    protected function createTestResponse($response, $request): TestResponse
+    {
+        // Buffer only in the HTTP test harness so existing content assertions can inspect streams.
+        if ($response instanceof StreamedResponse) {
+            ob_start();
+
+            try {
+                $response->sendContent();
+                $content = (string) ob_get_contents();
+            } finally {
+                ob_end_clean();
+            }
+
+            $buffered = new Response($content, $response->getStatusCode());
+            $buffered->headers = clone $response->headers;
+            $response = $buffered;
+        }
+
+        return parent::createTestResponse($response, $request);
     }
 
     protected function loadSitemapMigrations(): void

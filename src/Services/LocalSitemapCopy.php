@@ -35,10 +35,10 @@ class LocalSitemapCopy
         }
 
         if (preg_match(self::FILENAME_PATTERN, $filename) === 1) {
-            $xml = @file_get_contents($directory.DIRECTORY_SEPARATOR.$filename);
+            $stream = TemporarySitemapStream::fromPath($directory.DIRECTORY_SEPARATOR.$filename);
 
-            if ($xml !== false) {
-                return new PublishedFile($xml);
+            if ($stream !== null) {
+                return new PublishedFile($stream);
             }
         }
 
@@ -58,9 +58,9 @@ class LocalSitemapCopy
     /**
      * Best effort: serving never depends on the local copy.
      *
-     * @param  array<string, string>  $files
+     * @param  SitemapFiles|array<string, string>  $files
      */
-    public function install(string $publicationId, array $files): void
+    public function install(string $publicationId, SitemapFiles|array $files): void
     {
         $directory = $this->publicationDirectory($publicationId);
 
@@ -69,6 +69,7 @@ class LocalSitemapCopy
         }
 
         try {
+            $files = $files instanceof SitemapFiles ? $files : SitemapFiles::fromArray($files);
             clearstatcache(true, $directory);
 
             if (is_dir($directory)) {
@@ -102,24 +103,21 @@ class LocalSitemapCopy
         }
     }
 
-    /** @param array<string, string> $files */
-    private function writeFiles(string $directory, array $files): void
+    private function writeFiles(string $directory, SitemapFiles $files): void
     {
         if (! @mkdir($directory, 0755)) {
             throw new RuntimeException("Unable to create the local sitemap directory [{$directory}].");
         }
 
-        foreach ($files as $filename => $xml) {
+        foreach ($files->streams() as $filename => $stream) {
             if (preg_match(self::FILENAME_PATTERN, $filename) !== 1) {
                 throw new RuntimeException('Refusing to store a sitemap file with an unexpected name.');
             }
 
-            if (@file_put_contents($directory.DIRECTORY_SEPARATOR.$filename, $xml) !== strlen($xml)) {
-                throw new RuntimeException("Unable to write the local sitemap file [{$filename}].");
-            }
+            $stream->copyTo($directory.DIRECTORY_SEPARATOR.$filename);
         }
 
-        $manifest = json_encode(array_keys($files), JSON_THROW_ON_ERROR);
+        $manifest = json_encode($files->names(), JSON_THROW_ON_ERROR);
 
         if (@file_put_contents($directory.DIRECTORY_SEPARATOR.self::MANIFEST_FILENAME, $manifest) !== strlen($manifest)) {
             throw new RuntimeException('Unable to write the local sitemap file manifest.');
@@ -154,22 +152,21 @@ class LocalSitemapCopy
         return $files;
     }
 
-    /** @param array<string, string> $files */
-    private function restoreMissingFiles(string $directory, array $files): void
+    private function restoreMissingFiles(string $directory, SitemapFiles $files): void
     {
-        foreach ($files as $filename => $xml) {
+        foreach ($files->streams() as $filename => $stream) {
             if (preg_match(self::FILENAME_PATTERN, $filename) !== 1) {
                 throw new RuntimeException('Refusing to store a sitemap file with an unexpected name.');
             }
 
-            $this->writeMissingFile($directory, $filename, $xml);
+            $this->writeMissingFile($directory, $filename, $stream);
         }
 
-        $manifest = json_encode(array_keys($files), JSON_THROW_ON_ERROR);
+        $manifest = json_encode($files->names(), JSON_THROW_ON_ERROR);
         $this->writeMissingFile($directory, self::MANIFEST_FILENAME, $manifest);
     }
 
-    private function writeMissingFile(string $directory, string $filename, string $contents): void
+    private function writeMissingFile(string $directory, string $filename, string|TemporarySitemapStream $contents): void
     {
         $path = $directory.DIRECTORY_SEPARATOR.$filename;
 
@@ -180,7 +177,9 @@ class LocalSitemapCopy
         $temporary = $directory.DIRECTORY_SEPARATOR.'.repair-'.bin2hex(random_bytes(8));
 
         try {
-            if (@file_put_contents($temporary, $contents) !== strlen($contents)) {
+            if ($contents instanceof TemporarySitemapStream) {
+                $contents->copyTo($temporary);
+            } elseif (@file_put_contents($temporary, $contents) !== strlen($contents)) {
                 throw new RuntimeException("Unable to write the local sitemap file [{$filename}].");
             }
 

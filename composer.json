@@ -18,7 +18,6 @@
     ],
     "require": {
         "php": "^8.3",
-        "ext-zlib": "*",
         "laravel/framework": "^12.0||^13.0",
         "spatie/laravel-sitemap": "^7.4||^8.0"
     },
@@ -34,6 +33,7 @@
         "spatie/laravel-settings": "^3.10.2"
     },
     "suggest": {
+        "ext-zlib": "Optional compression for persisted sitemap entry chunks",
         "spatie/laravel-settings": "^3.10.2 for the optional tracked settings integration"
     },
     "autoload": {

@@ -7,12 +7,23 @@ namespace SkyRaptor\LaravelSitemap\Services;
 /** @internal One requested file of the published sitemap. */
 final readonly class PublishedFile
 {
-    /** @param string|null $xml The file contents, or null when the publication has no such file. */
-    public function __construct(public ?string $xml) {}
+    public ?TemporarySitemapStream $stream;
 
-    /** @param array<string, string> $files */
-    public static function from(array $files, string $filename): self
+    /** @param string|TemporarySitemapStream|null $xml The file, or null when the publication has no such file. */
+    public function __construct(string|TemporarySitemapStream|null $xml)
     {
-        return new self($files[$filename] ?? null);
+        if (is_string($xml)) {
+            $stream = new TemporarySitemapStream;
+            $stream->append($xml);
+            $xml = $stream;
+        }
+
+        $this->stream = $xml;
+    }
+
+    /** @param SitemapFiles|array<string, string> $files */
+    public static function from(SitemapFiles|array $files, string $filename): self
+    {
+        return new self($files instanceof SitemapFiles ? $files->stream($filename) : ($files[$filename] ?? null));
     }
 }

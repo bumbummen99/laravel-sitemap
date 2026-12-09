@@ -28,11 +28,11 @@ class SitemapGenerator
     /**
      * Render stale entries, then commit and publish the sitemap.
      *
-     * @return array<string, string>|null XML files, or null if a newer request superseded this build.
+     * @return SitemapFiles|null XML files, or null if a newer request superseded this build.
      *
      * @throws LockTimeoutException While another build is running.
      */
-    public function generate(): ?array
+    public function generate(): ?SitemapFiles
     {
         $connection = $this->database->connection();
 
@@ -40,7 +40,7 @@ class SitemapGenerator
             throw new LogicException('Generate the sitemap outside a database transaction.');
         }
 
-        return $this->cache->generationLock()->block(1, function () use ($connection): ?array {
+        return $this->cache->generationLock()->block(1, function () use ($connection): ?SitemapFiles {
             // Capture the request first: changes recorded during this build stay pending for the next one.
             $rebuild = SitemapRebuild::current();
             $revision = $this->snapshots->publishedRevision();
@@ -58,20 +58,19 @@ class SitemapGenerator
                 SitemapEntryResult::renderedInOrder($entryKeys, $connection->getNameWithReadWriteType(), $changedResults),
                 $options,
             );
-            $staged = $connection->transaction(function () use ($connection, $rebuild, $revision, $changedResults): bool {
+            $staged = $connection->transaction(function () use ($connection, $rebuild, $revision, $changedResults): ?array {
                 if ($this->lockBuild($connection, $rebuild, $revision) === null) {
-                    return false;
+                    return null;
                 }
 
-                $this->snapshots->stageCandidateResults($connection, $rebuild->requested_version, $rebuild->full_version, $changedResults);
-
-                return true;
+                return $this->snapshots->stageCandidateResults($connection, $rebuild->requested_version, $rebuild->full_version, $changedResults);
             });
 
-            if (! $staged) {
+            if ($staged === null) {
                 return null;
             }
 
+            $changedResults = $staged;
             $publicationId = $this->cache->stagePublication($files);
 
             try {
@@ -155,9 +154,9 @@ class SitemapGenerator
     /**
      * Like generate(), but reports failures so a request can still serve the last publication.
      *
-     * @return array<string, string>|null The new XML files, or null when nothing was published.
+     * @return SitemapFiles|null The new XML files, or null when nothing was published.
      */
-    public function tryGenerate(): ?array
+    public function tryGenerate(): ?SitemapFiles
     {
         try {
             return $this->generate();

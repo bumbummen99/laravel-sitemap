@@ -39,8 +39,8 @@ class SitemapSnapshotStore
     }
 
     /**
-     * @return array{revision: int, files: array<string, string>}|null The published revision and its
-     *                                                                 XML files, or null before the first build.
+     * @return array{revision: int, files: SitemapFiles}|null The published revision and its
+     *                                                        XML files, or null before the first build.
      */
     public function restorePublishedFiles(): ?array
     {
@@ -116,9 +116,17 @@ class SitemapSnapshotStore
      * replacing the currently published entry results.
      *
      * @param  list<EntryResultRow>  $changedResults
+     * @return list<EntryResultRow>
      */
-    public function stageCandidateResults(Connection $connection, int $requestedVersion, int $fullVersion, array $changedResults): void
+    public function stageCandidateResults(Connection $connection, int $requestedVersion, int $fullVersion, array $changedResults): array
     {
+        foreach ($changedResults as &$result) {
+            if ($result['url_data'] instanceof RenderedEntry) {
+                $result['url_data'] = $result['url_data']->persist($connection);
+            }
+        }
+        unset($result);
+
         $connection->table('sitemap_entry_result_candidates')
             ->where('requested_version', '<', $requestedVersion)
             ->delete();
@@ -139,6 +147,8 @@ class SitemapSnapshotStore
                 ['full_version', 'source_version', 'last_modified_at', 'url_data'],
             );
         }
+
+        return $changedResults;
     }
 
     /**
@@ -185,6 +195,20 @@ class SitemapSnapshotStore
         $connection->table('sitemap_entry_result_candidates')
             ->where('requested_version', '<=', $requestedVersion)
             ->delete();
+
+        $referenced = [];
+        foreach (['sitemap_entry_results', 'sitemap_entry_result_candidates'] as $table) {
+            // Filter in SQL so legacy inline entry data is never loaded into memory.
+            foreach ($connection->table($table)->where('url_data', 'like', 'chunks:%')->pluck('url_data') as $data) {
+                $referenced[explode(':', $data)[1]] = true;
+            }
+        }
+
+        foreach ($connection->table('sitemap_entry_chunks')->select('entry_id')->distinct()->pluck('entry_id') as $id) {
+            if (! isset($referenced[$id])) {
+                $connection->table('sitemap_entry_chunks')->where('entry_id', $id)->delete();
+            }
+        }
     }
 
     private function lockSnapshot(Connection $connection): ?SitemapSnapshot

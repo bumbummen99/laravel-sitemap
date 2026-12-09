@@ -16,7 +16,7 @@ use SkyRaptor\LaravelSitemap\Services\RenderedEntry;
  * @property string|null $last_modified_at
  * @property string $url_data
  *
- * @phpstan-type EntryResultRow array{entry_key: string, source_version: int, last_modified_at: string|null, url_data: string}
+ * @phpstan-type EntryResultRow array{entry_key: string, source_version: int, last_modified_at: string|null, url_data: string|RenderedEntry}
  */
 class SitemapEntryResult extends Model
 {
@@ -69,9 +69,10 @@ class SitemapEntryResult extends Model
         $changedEntries = [];
 
         foreach ($changedResults as $result) {
-            $changedEntries[$result['entry_key']] = RenderedEntry::fromStorage(
+            $changedEntries[$result['entry_key']] = $result['url_data'] instanceof RenderedEntry ? $result['url_data'] : RenderedEntry::fromStorage(
                 $result['last_modified_at'],
                 $result['url_data'],
+                $connection,
             );
         }
 
@@ -89,7 +90,7 @@ class SitemapEntryResult extends Model
             $result = $resultsByKey[$entryKey] ?? throw new RuntimeException(
                 "The sitemap snapshot references missing entry {$entryKey}.",
             );
-            $entries[] = RenderedEntry::fromStorage($result->last_modified_at, $result->url_data);
+            $entries[] = RenderedEntry::fromStorage($result->last_modified_at, $result->url_data, $connection);
         }
 
         return $entries;

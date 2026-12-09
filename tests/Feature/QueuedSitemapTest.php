@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Carbon\CarbonInterface;
+use Illuminate\Cache\Events\CacheHit;
 use Illuminate\Cache\Events\CacheMissed;
 use Illuminate\Cache\Events\WritingKey;
 use Illuminate\Contracts\Cache\LockProvider;
@@ -397,7 +398,7 @@ it('restores the committed snapshot during a rebuild before publishing the new o
         $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/previous', false);
         $pointer = Cache::store('sitemap')->get(SitemapSnapshotCache::CACHE_KEY);
         expect($pointer['revision'])->toBe(1)
-            ->and(Cache::store('sitemap')->get('sitemap:publication:'.$pointer['publication_id'])['sitemap.xml'])
+            ->and(app(SitemapSnapshotCache::class)->payload($pointer['publication_id'])['sitemap.xml'])
             ->toContain('https://example.test/previous');
 
         return 'https://example.test/current';
@@ -664,6 +665,13 @@ it('replaces an outdated publication left by a cache swap during recovery', func
     $previousPointer = $cache->get(SitemapSnapshotCache::CACHE_KEY);
     $previousPayloadKey = 'sitemap:publication:'.$previousPointer['publication_id'];
     $previousPayload = $cache->get($previousPayloadKey);
+    $previousChunks = [];
+    foreach ($previousPayload['files'] as $name => $metadata) {
+        for ($index = 0; $index < $metadata['chunks']; $index++) {
+            $key = $previousPayloadKey.':'.$name.':'.$index;
+            $previousChunks[$key] = $cache->get($key);
+        }
+    }
 
     $url = 'https://example.test/current';
     SitemapChanges::record([$entry->modificationPage()]);
@@ -673,6 +681,9 @@ it('replaces an outdated publication left by a cache swap during recovery', func
     $cache->flush();
     $cache->forever(SitemapSnapshotCache::CACHE_KEY, $previousPointer);
     $cache->forever($previousPayloadKey, $previousPayload);
+    foreach ($previousChunks as $key => $data) {
+        $cache->forever($key, $data);
+    }
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/previous', false);
 
     Queue::fake([GenerateSitemap::class]);
@@ -1292,7 +1303,7 @@ it('recovers after the database snapshot rolls back but the cache does not', fun
     config(['laravel-sitemap.entries' => [$entry::class], 'laravel-sitemap.generation' => $mode]);
     $generator = app(SitemapGenerator::class);
     $generator->generate();
-    $tables = ['sitemap_snapshots', 'sitemap_entry_results', 'sitemap_rebuilds', 'sitemap_page_modifications'];
+    $tables = ['sitemap_snapshots', 'sitemap_entry_results', 'sitemap_rebuilds', 'sitemap_page_modifications', 'sitemap_entry_chunks'];
     $backup = [];
 
     foreach ($tables as $table) {
@@ -1332,6 +1343,105 @@ it('warms a missing payload even when the cache pointer is current', function ()
     expect(app(SitemapSnapshotCache::class)->cached()?->files['sitemap.xml'])
         ->toContain('https://example.test/test');
     Queue::assertNotPushed(GenerateSitemap::class);
+});
+
+it('recovers missing or invalid chunks without publishing partial XML', function (string $damage): void {
+    Queue::fake([GenerateSitemap::class]);
+    config(['laravel-sitemap.local_copy.enabled' => false]);
+    Bus::dispatchNow(new GenerateSitemap);
+    $previous = $this->get('/sitemap.xml')->assertOk()->getContent();
+    $cache = Cache::store('sitemap');
+    $pointer = $cache->get(SitemapSnapshotCache::CACHE_KEY);
+    $key = 'sitemap:publication:'.$pointer['publication_id'];
+
+    if ($damage === 'missing') {
+        $cache->forget($key.':sitemap.xml:0');
+    } elseif ($damage === 'corrupt') {
+        $cache->forever($key.':sitemap.xml:0', '<partial/>');
+    } else {
+        $manifest = $cache->get($key);
+        unset($manifest['files']['sitemap.xml']['chunks']);
+        $cache->forever($key, $manifest);
+    }
+
+    $this->get('/sitemap.xml')->assertOk()->assertContent($previous);
+    expect($cache->get(SitemapSnapshotCache::CACHE_KEY)['publication_id'])->not->toBe($pointer['publication_id']);
+    Queue::assertNotPushed(GenerateSitemap::class);
+})->with(['missing', 'corrupt', 'malformed manifest']);
+
+it('cleans up partial cache staging while retaining durable candidates for retry', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $renders = 0;
+    $url = 'https://example.test/previous';
+    $entry = new CallbackSitemapEntry(function () use (&$url, &$renders): string {
+        $renders++;
+
+        return $url;
+    });
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+    Bus::dispatchNow(new GenerateSitemap);
+    $cache = Cache::store('sitemap');
+    $previous = $cache->get(SitemapSnapshotCache::CACHE_KEY);
+    $oldEntryId = explode(':', DB::table('sitemap_entry_results')->value('url_data'))[1];
+    $url = 'https://example.test/recorded/'.str_repeat('x', 700_000);
+    SitemapChanges::record([$entry->modificationPage()]);
+    $written = [];
+    Event::listen(WritingKey::class, static function (WritingKey $event) use (&$written): void {
+        if ($event->storeName === 'sitemap' && str_contains($event->key, ':sitemap.xml:')) {
+            $written[] = $event->key;
+
+            if (count($written) === 2) {
+                throw new RuntimeException('Cache chunk rejected.');
+            }
+        }
+    });
+
+    try {
+        expect(fn () => Bus::dispatchNow(new GenerateSitemap))->toThrow(RuntimeException::class, 'Cache chunk rejected.');
+    } finally {
+        Event::forget(WritingKey::class);
+    }
+
+    expect($cache->get(SitemapSnapshotCache::CACHE_KEY))->toBe($previous)
+        ->and($cache->get($written[0]))->toBeNull()
+        ->and(DB::table('sitemap_snapshots')->value('revision'))->toBe(1)
+        ->and(DB::table('sitemap_entry_chunks')->where('entry_id', $oldEntryId)->exists())->toBeTrue();
+    $url = 'https://example.test/unrecorded';
+    Bus::dispatchNow(new GenerateSitemap);
+
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/recorded/', false)->assertDontSee($url, false);
+    expect($renders)->toBe(2)
+        ->and(DB::table('sitemap_entry_chunks')->where('entry_id', $oldEntryId)->exists())->toBeFalse()
+        ->and(DB::table('sitemap_entry_result_candidates')->count())->toBe(0);
+});
+
+it('loads only the requested file from a split shared-cache publication', function (): void {
+    config([
+        'laravel-sitemap.entries' => [SitemapTestEntry::class, SitemapPostsEntry::class],
+        'laravel-sitemap.max_tags_per_sitemap' => 1,
+        'laravel-sitemap.local_copy.enabled' => false,
+    ]);
+    SitemapTestModel::create(['published' => true]);
+    Bus::dispatchNow(new GenerateSitemap);
+    $reads = [];
+    Event::listen([CacheHit::class, CacheMissed::class], static function (CacheHit|CacheMissed $event) use (&$reads): void {
+        $reads[] = $event->key;
+    });
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+
+    try {
+        $this->get('/sitemap_1.xml')->assertOk()->assertSee('/blog/1', false);
+        expect(DB::getQueryLog())->toBeEmpty();
+        $chunkReads = array_values(array_filter($reads, static fn (string $key): bool => str_contains($key, '.xml:')));
+        expect($chunkReads)->toHaveCount(1)
+            ->and($chunkReads[0])->toContain(':sitemap_1.xml:0');
+    } finally {
+        DB::disableQueryLog();
+        Event::forget(CacheHit::class);
+        Event::forget(CacheMissed::class);
+    }
 });
 
 it('does not restore the sitemap from the database while another cold restore is active', function (): void {

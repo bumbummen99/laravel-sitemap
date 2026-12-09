@@ -6,7 +6,6 @@ namespace SkyRaptor\LaravelSitemap\Http\Controllers;
 
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
-use Illuminate\Http\Response;
 use SkyRaptor\LaravelSitemap\Enums\GenerationMode;
 use SkyRaptor\LaravelSitemap\Http\SitemapCachePolicy;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
@@ -14,6 +13,8 @@ use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
 use SkyRaptor\LaravelSitemap\Services\PublishedFile;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 use SkyRaptor\LaravelSitemap\Services\SitemapReader;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
 
 class SitemapController
@@ -49,13 +50,13 @@ class SitemapController
             return $this->unavailable($cachePolicy);
         }
 
-        if ($file->xml === null) {
+        if ($file->stream === null) {
             return $cachePolicy->uncacheable(response('', Response::HTTP_NOT_FOUND));
         }
 
         return $cachePolicy->published(
-            response($file->xml, Response::HTTP_OK, ['Content-Type' => 'application/xml']),
-            $file->xml,
+            new StreamedResponse($file->stream->send(...), Response::HTTP_OK, ['Content-Type' => 'application/xml']),
+            $file->stream->hash(),
             $request,
         );
     }

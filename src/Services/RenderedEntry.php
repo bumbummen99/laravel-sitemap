@@ -5,127 +5,134 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Services;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Connection;
+use Illuminate\Support\Facades\DB;
+use LogicException;
 use RuntimeException;
 
-/**
- * The rendered XML of one sitemap entry. It is stored so later builds and cold reads
- * can assemble the sitemap without loading the entry's source again.
- *
- * @internal
- */
+/** @internal Immutable URL records backed by temporary storage, not a PHP array. */
 final readonly class RenderedEntry
 {
-    private const string UNCOMPRESSED_HEADER = "sitemap-fragments-v1\n";
-
-    private const string COMPRESSED_HEADER = "sitemap-fragments-v2\n";
-
-    private const int BLOCK_BYTES = 256 * 1024;
-
     private function __construct(
         public ?CarbonImmutable $lastModifiedAt,
-        private string $urlData,
+        private TemporarySitemapStream $records,
+        private string $id,
     ) {}
 
     /** @param iterable<string, string> $fragments */
     public static function fromFragments(?CarbonImmutable $lastModifiedAt, iterable $fragments): self
     {
         $stream = new TemporarySitemapStream;
-        $stream->append(self::COMPRESSED_HEADER);
-        $block = '';
 
         foreach ($fragments as $url => $xml) {
-            $record = json_encode([$url, $xml], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)."\n";
-
-            if ($block !== '' && strlen($block) + strlen($record) > self::BLOCK_BYTES) {
-                self::writeBlock($stream, $block);
-                $block = '';
-            }
-
-            $block .= $record;
+            $stream->append(json_encode([$url, $xml], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)."\n");
         }
+        $stream->seal();
 
-        if ($block !== '') {
-            self::writeBlock($stream, $block);
-        }
-
-        return new self($lastModifiedAt, $stream->contents());
+        return new self($lastModifiedAt, $stream, bin2hex(random_bytes(16)));
     }
 
-    private static function writeBlock(TemporarySitemapStream $stream, string $block): void
-    {
-        $compressed = gzencode($block, 1);
-
-        if ($compressed === false) {
-            throw new RuntimeException('Unable to compress a sitemap entry block.');
-        }
-
-        $stream->append(base64_encode($compressed)."\n");
-    }
-
-    public static function fromStorage(?string $lastModifiedAt, string $urlData): self
+    public static function fromStorage(?string $lastModifiedAt, string $urlData, ?string $connection = null): self
     {
         $date = $lastModifiedAt === null ? null : CarbonImmutable::createFromFormat(DATE_ATOM, $lastModifiedAt);
 
         if ($lastModifiedAt !== null && ! $date instanceof CarbonImmutable) {
-            throw new RuntimeException('A stored sitemap entry is invalid.');
+            throw new RuntimeException('A stored sitemap entry has an invalid date.');
         }
 
-        return new self($date, $urlData);
+        $stream = new TemporarySitemapStream;
+
+        if (str_starts_with($urlData, 'chunks:')) {
+            $manifest = explode(':', $urlData);
+
+            if (count($manifest) !== 4 || ! ctype_digit($manifest[2]) || (int) $manifest[2] < 1
+                || preg_match('/\A[a-f0-9]{32}\z/', $manifest[1]) !== 1
+                || preg_match('/\A[a-f0-9]{32}\z/', $manifest[3]) !== 1) {
+                throw new RuntimeException('A stored sitemap entry has an invalid chunk manifest.');
+            }
+            [, $id, $count, $hash] = $manifest;
+            $expected = 0;
+
+            foreach (DB::connection($connection)->table('sitemap_entry_chunks')->useWritePdo()
+                ->where('entry_id', $id)->orderBy('position')->lazy(1) as $chunk) {
+                if ((int) $chunk->position !== $expected++) {
+                    throw new RuntimeException('A stored sitemap entry has missing chunks.');
+                }
+
+                $data = base64_decode($chunk->data, true);
+
+                if ($data === false) {
+                    throw new RuntimeException('A stored sitemap chunk has invalid data.');
+                }
+
+                if ($chunk->compressed) {
+                    if (! function_exists('gzdecode')) {
+                        throw new RuntimeException('Install zlib to read compressed sitemap snapshots.');
+                    }
+
+                    $data = @gzdecode($data, 256 * 1024);
+
+                    if ($data === false) {
+                        throw new RuntimeException('A stored sitemap chunk cannot be decompressed.');
+                    }
+                }
+
+                $stream->append($data);
+            }
+
+            if ($expected !== (int) $count || $stream->hash() !== $hash) {
+                throw new RuntimeException('A stored sitemap entry has incomplete or invalid chunks.');
+            }
+
+            return new self($date, $stream, $id);
+        }
+
+        if (str_starts_with($urlData, "sitemap-fragments-v1\n")) {
+            $stream->append(substr($urlData, strlen("sitemap-fragments-v1\n")));
+        } elseif (str_starts_with($urlData, "sitemap-fragments-v2\n")) {
+            if (! function_exists('gzdecode')) {
+                throw new RuntimeException('Install zlib to read compressed sitemap snapshots.');
+            }
+
+            foreach (explode("\n", substr($urlData, strlen("sitemap-fragments-v2\n"))) as $line) {
+                if ($line === '') {
+                    continue;
+                }
+
+                $compressed = base64_decode($line, true);
+                $data = $compressed === false ? false : @gzdecode($compressed);
+
+                if ($data === false) {
+                    throw new RuntimeException('A stored sitemap entry has an invalid compressed block.');
+                }
+
+                $stream->append($data);
+            }
+        } else {
+            $urls = json_decode($urlData, true, flags: JSON_THROW_ON_ERROR);
+
+            if (! is_array($urls) || ! array_is_list($urls)) {
+                throw new RuntimeException('A stored sitemap entry is invalid.');
+            }
+
+            foreach ($urls as $url) {
+                if (! is_array($url) || ! is_string($url['url'] ?? null) || ! is_string($url['xml'] ?? null)) {
+                    throw new RuntimeException('A stored sitemap entry has invalid URL data.');
+                }
+
+                $stream->append(json_encode([$url['url'], $url['xml']], JSON_THROW_ON_ERROR)."\n");
+            }
+        }
+
+        $stream->seal();
+
+        return new self($date, $stream, bin2hex(random_bytes(16)));
     }
 
     /** @return iterable<string, string> */
     public function fragments(): iterable
     {
-        if (str_starts_with($this->urlData, self::COMPRESSED_HEADER)) {
-            foreach (self::lines($this->urlData, strlen(self::COMPRESSED_HEADER)) as $line) {
-                $compressed = base64_decode($line, true);
-                $block = $compressed === false ? false : @gzdecode($compressed);
-
-                if ($block === false) {
-                    throw new RuntimeException('A stored sitemap entry has an invalid compressed block.');
-                }
-
-                yield from self::readRecords($block);
-            }
-        } elseif (str_starts_with($this->urlData, self::UNCOMPRESSED_HEADER)) {
-            yield from self::readRecords($this->urlData, strlen(self::UNCOMPRESSED_HEADER));
-        } else {
-            $storedUrls = json_decode($this->urlData, true, flags: JSON_THROW_ON_ERROR);
-
-            if (! is_array($storedUrls) || ! array_is_list($storedUrls)) {
-                throw new RuntimeException('A stored sitemap entry is invalid.');
-            }
-
-            foreach ($storedUrls as $url) {
-                if (! is_array($url) || ! is_string($url['url'] ?? null) || ! is_string($url['xml'] ?? null)) {
-                    throw new RuntimeException('A stored sitemap entry has invalid URL data.');
-                }
-
-                yield $url['url'] => $url['xml'];
-            }
-        }
-    }
-
-    /** @return iterable<string> */
-    private static function lines(string $data, int $offset): iterable
-    {
-        $length = strlen($data);
-
-        for (; $offset < $length; $offset = $end + 1) {
-            $end = strpos($data, "\n", $offset);
-
-            if ($end === false) {
-                throw new RuntimeException('A stored sitemap entry has a truncated URL record.');
-            }
-
-            yield substr($data, $offset, $end - $offset);
-        }
-    }
-
-    /** @return iterable<string, string> */
-    private static function readRecords(string $data, int $offset = 0): iterable
-    {
-        foreach (self::lines($data, $offset) as $line) {
+        foreach ($this->records->lines() as $line) {
             $record = json_decode($line, true, flags: JSON_THROW_ON_ERROR);
 
             if (! is_array($record) || ! is_string($record[0] ?? null) || ! is_string($record[1] ?? null)) {
@@ -136,12 +143,43 @@ final readonly class RenderedEntry
         }
     }
 
-    /** @return array{last_modified_at: string|null, url_data: string} */
+    /** Persist only while the caller owns the rebuild row lock. */
+    public function persist(Connection $connection): string
+    {
+        $position = 0;
+        $compression = config('laravel-sitemap.compression', true);
+
+        if (! is_bool($compression)) {
+            throw new LogicException('Configure laravel-sitemap.compression as a boolean.');
+        }
+        $compress = $compression && function_exists('gzencode');
+
+        foreach ($this->records->chunks() as $data) {
+            $encoded = $compress ? gzencode($data, 1) : $data;
+
+            if ($encoded === false) {
+                throw new RuntimeException('Unable to compress sitemap records.');
+            }
+
+            $connection->table('sitemap_entry_chunks')->upsert([[
+                'entry_id' => $this->id, 'position' => $position++,
+                'compressed' => $compress, 'data' => base64_encode($encoded),
+            ]], ['entry_id', 'position'], ['data', 'compressed']);
+        }
+
+        if ($position === 0) {
+            $connection->table('sitemap_entry_chunks')->upsert([[
+                'entry_id' => $this->id, 'position' => 0, 'compressed' => false, 'data' => '',
+            ]], ['entry_id', 'position'], ['data', 'compressed']);
+            $position = 1;
+        }
+
+        return 'chunks:'.$this->id.':'.$position.':'.$this->records->hash();
+    }
+
+    /** @return array{last_modified_at: string|null, url_data: self} */
     public function toStorage(): array
     {
-        return [
-            'last_modified_at' => $this->lastModifiedAt?->format(DATE_ATOM),
-            'url_data' => $this->urlData,
-        ];
+        return ['last_modified_at' => $this->lastModifiedAt?->format(DATE_ATOM), 'url_data' => $this];
     }
 }

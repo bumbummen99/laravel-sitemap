@@ -51,13 +51,46 @@ class SitemapSnapshotCache
             : null;
     }
 
-    /** @return array<string, string>|null XML files keyed by filename, or null when the payload is missing. */
-    public function payload(string $publicationId): ?array
+    /** Disk-backed files, or null when part of the publication is missing. */
+    public function payload(string $publicationId, ?string $filename = null): ?SitemapFiles
     {
         $files = $this->cache()->get($this->publicationCacheKey($publicationId));
 
         if ($this->isFileMap($files)) {
-            return $files;
+            return SitemapFiles::fromArray($files);
+        }
+
+        $manifest = $this->manifest($files);
+
+        if ($manifest !== null) {
+            $publication = new SitemapFiles;
+            $publication->expectNames(array_keys($manifest));
+            foreach ($manifest as $name => $metadata) {
+                if ($filename !== null && $name !== $filename) {
+                    continue;
+                }
+
+                $stream = new TemporarySitemapStream;
+                for ($index = 0; $index < $metadata['chunks']; $index++) {
+                    $data = $this->cache()->get($this->fileChunkKey($publicationId, $name, $index));
+
+                    if (! is_string($data)) {
+                        Log::warning('A sitemap file has a missing cache chunk.');
+
+                        return null;
+                    }
+                    $stream->append($data);
+                }
+
+                if ($stream->size() !== $metadata['size'] || $stream->hash() !== $metadata['hash']) {
+                    Log::warning('A sitemap file has invalid cache chunks.');
+
+                    return null;
+                }
+                $publication->add($name, $stream);
+            }
+
+            return $publication;
         }
 
         Log::warning('Ignoring a sitemap publication with a missing or invalid payload.');
@@ -77,7 +110,7 @@ class SitemapSnapshotCache
         if ($pointer === null) {
             $files = $this->legacyFiles($value);
 
-            return $files === null ? null : new SitemapPublication(null, $files);
+            return $files === null ? null : new SitemapPublication(null, SitemapFiles::fromArray($files));
         }
 
         $files = $this->payload($pointer['publication_id']);
@@ -85,14 +118,37 @@ class SitemapSnapshotCache
         return $files === null ? null : new SitemapPublication($pointer['publication_id'], $files);
     }
 
-    /** @param array<string, string> $sitemaps */
-    public function stagePublication(array $sitemaps): string
+    public function stagePublication(SitemapFiles $sitemaps): string
     {
         $publicationId = bin2hex(random_bytes(16));
         $key = $this->publicationCacheKey($publicationId);
 
-        if (! $this->cache()->forever($key, $sitemaps)) {
-            throw new RuntimeException('Failed to stage the sitemap publication.');
+        $manifest = ['format' => 3, 'files' => []];
+
+        try {
+            foreach ($sitemaps->streams() as $name => $file) {
+                $manifest['files'][$name] = ['chunks' => 0, 'size' => $file->size(), 'hash' => $file->hash()];
+                foreach ($file->chunks() as $data) {
+                    $chunkKey = $this->fileChunkKey($publicationId, $name, $manifest['files'][$name]['chunks']++);
+
+                    if (! $this->cache()->forever($chunkKey, $data)) {
+                        throw new RuntimeException('Failed to stage a sitemap file chunk.');
+                    }
+                }
+            }
+
+            if (! $this->cache()->forever($key, $manifest)) {
+                throw new RuntimeException('Failed to stage the sitemap publication.');
+            }
+        } catch (Throwable $exception) {
+            foreach ($manifest['files'] as $name => $metadata) {
+                for ($index = 0; $index < $metadata['chunks']; $index++) {
+                    $this->cache()->forget($this->fileChunkKey($publicationId, $name, $index));
+                }
+            }
+            $this->cache()->forget($key);
+
+            throw $exception;
         }
 
         return $publicationId;
@@ -131,7 +187,17 @@ class SitemapSnapshotCache
                 return;
             }
 
-            $this->cache()->forget($this->publicationCacheKey($publicationId));
+            $key = $this->publicationCacheKey($publicationId);
+            $manifest = $this->cache()->getStore()->get($key);
+
+            if (($files = $this->manifest($manifest)) !== null) {
+                foreach ($files as $name => $metadata) {
+                    for ($index = 0; $index < $metadata['chunks']; $index++) {
+                        $this->cache()->forget($this->fileChunkKey($publicationId, $name, $index));
+                    }
+                }
+            }
+            $this->cache()->forget($key);
         } catch (Throwable $exception) {
             report($exception);
         }
@@ -220,11 +286,26 @@ class SitemapSnapshotCache
         $store = $this->cache()->getStore();
         $key = $this->publicationCacheKey($publicationId);
 
-        if ($store instanceof RedisStore) {
-            return (bool) $store->connection()->command('exists', [$store->getPrefix().$key]);
+        $manifest = $store->get($key);
+
+        if (($files = $this->manifest($manifest)) !== null) {
+            foreach ($files as $name => $metadata) {
+                for ($index = 0; $index < $metadata['chunks']; $index++) {
+                    $chunkKey = $this->fileChunkKey($publicationId, $name, $index);
+                    $exists = $store instanceof RedisStore
+                        ? (bool) $store->connection()->command('exists', [$store->getPrefix().$chunkKey])
+                        : is_string($store->get($chunkKey));
+
+                    if (! $exists) {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
         }
 
-        return $this->isFileMap($store->get($key));
+        return $this->isFileMap($manifest);
     }
 
     private function restoreFromSnapshot(): ?SitemapPublication
@@ -243,10 +324,8 @@ class SitemapSnapshotCache
     /**
      * Publish a restored snapshot unless a build has committed a newer revision since it was read.
      * Warming is only an optimization: the stored snapshot is served even if the cache rejects it.
-     *
-     * @param  array<string, string>  $sitemaps
      */
-    private function warm(int $revision, array $sitemaps): ?string
+    private function warm(int $revision, SitemapFiles $sitemaps): ?string
     {
         $publicationId = null;
 
@@ -337,6 +416,35 @@ class SitemapSnapshotCache
     private function publicationCacheKey(string $publicationId): string
     {
         return self::PUBLICATION_CACHE_PREFIX.$publicationId;
+    }
+
+    private function fileChunkKey(string $publicationId, string $filename, int $index): string
+    {
+        return self::PUBLICATION_CACHE_PREFIX.$publicationId.':'.$filename.':'.$index;
+    }
+
+    /** @return array<string, array{chunks: int, size: int, hash: string}>|null */
+    private function manifest(mixed $value): ?array
+    {
+        if (! is_array($value) || ($value['format'] ?? null) !== 3
+            || ! is_array($value['files'] ?? null) || ! isset($value['files']['sitemap.xml'])) {
+            return null;
+        }
+
+        $files = [];
+        foreach ($value['files'] as $name => $metadata) {
+            if (! is_string($name) || preg_match('/\Asitemap(_\d+)?\.xml\z/', $name) !== 1
+                || ! is_array($metadata) || ! is_int($metadata['chunks'] ?? null)
+                || ! is_int($metadata['size'] ?? null) || $metadata['size'] < 0
+                || $metadata['chunks'] !== (int) ceil($metadata['size'] / (256 * 1024))
+                || ! is_string($metadata['hash'] ?? null)
+                || preg_match('/\A[a-f0-9]{32}\z/', $metadata['hash']) !== 1) {
+                return null;
+            }
+            $files[$name] = ['chunks' => $metadata['chunks'], 'size' => $metadata['size'], 'hash' => $metadata['hash']];
+        }
+
+        return $files;
     }
 
     private function cache(): Repository

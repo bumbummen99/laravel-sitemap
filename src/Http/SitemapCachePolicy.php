@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Http;
 
 use Illuminate\Http\Request;
-use Illuminate\Http\Response;
 use LogicException;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
  * Lets clients and shared caches (CDNs, reverse proxies) store published sitemap files and
@@ -40,11 +41,15 @@ final readonly class SitemapCachePolicy
     }
 
     /** Mark a published file cacheable; a matching conditional request becomes an empty 304. */
-    public function published(Response $response, string $xml, Request $request): Response
+    public function published(Response $response, string $hash, Request $request): Response
     {
         $response->setCache(['public' => true, ...$this->lifetimes]);
-        $response->setEtag(hash('xxh128', $xml));
-        $response->isNotModified($request);
+        $response->setEtag($hash);
+        $notModified = $response->isNotModified($request);
+
+        if ($response instanceof StreamedResponse && ($notModified || $request->isMethod('HEAD'))) {
+            $response->setCallback(static function (): void {});
+        }
 
         return $response;
     }
