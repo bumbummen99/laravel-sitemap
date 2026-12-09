@@ -26,7 +26,7 @@ return new class extends Migration
         Schema::create('sitemap_entry_results', function (Blueprint $table): void {
             $table->string('entry_key', 64)->primary();
             $table->unsignedBigInteger('source_version')->default(0);
-            $table->string('last_modified_at', 40);
+            $table->string('last_modified_at', 40)->nullable();
             $table->longText('url_data');
         });
 
@@ -35,7 +35,7 @@ return new class extends Migration
             $table->unsignedBigInteger('full_version');
             $table->string('entry_key', 64);
             $table->unsignedBigInteger('source_version');
-            $table->string('last_modified_at', 40);
+            $table->string('last_modified_at', 40)->nullable();
             $table->longText('url_data');
             $table->primary(['requested_version', 'entry_key']);
         });
@@ -47,16 +47,10 @@ return new class extends Migration
             $table->unsignedBigInteger('full_version')->default(0);
             $table->unsignedBigInteger('revision')->default(0);
         });
-
-        Schema::create('sitemap_deployments', function (Blueprint $table): void {
-            $table->unsignedTinyInteger('id')->primary();
-            $table->string('deployed_at', 40);
-        });
     }
 
     public function down(): void
     {
-        Schema::dropIfExists('sitemap_deployments');
         Schema::dropIfExists('sitemap_snapshots');
         Schema::dropIfExists('sitemap_entry_result_candidates');
         Schema::dropIfExists('sitemap_entry_results');

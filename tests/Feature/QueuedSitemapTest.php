@@ -129,14 +129,14 @@ it('publishes and refreshes an entry that implements only the entry contract', f
             return 'custom-source';
         }
 
-        public function getLastModificationDate(CarbonInterface $lastDeployment): CarbonInterface
+        public function getLastModificationDate(): ?CarbonInterface
         {
-            return $lastDeployment->subDay();
+            return now()->subDay();
         }
 
-        public function urls(CarbonInterface $lastDeployment): iterable
+        public function urls(): iterable
         {
-            yield Url::create($this->location)->setLastModificationDate($lastDeployment->subDays(2));
+            yield Url::create($this->location)->setLastModificationDate(now()->subDays(2));
         }
     };
     app()->instance($entry::class, $entry);
@@ -186,7 +186,7 @@ it('renders each matching model as an individual sitemap URL', function (): void
     expect($lastmodByUrl)->toEqual([
         'https://example.test/blog/1' => '2026-01-02 00:00:00',
         'https://example.test/blog/2' => '2026-01-03 00:00:00',
-        'https://example.test/blog/4' => '2026-01-05 00:00:00',
+        'https://example.test/blog/4' => null,
     ]);
 
     $firstUrl = $elementsByUrl['https://example.test/blog/1'];
@@ -492,7 +492,7 @@ it('keeps the previous publication and pending rebuild when XML assembly fails',
     SitemapChanges::record([$entry->modificationPage()]);
 
     $failIndexRendering = true;
-    View::composer('sitemap::sitemapIndex.index', static function () use (&$failIndexRendering): void {
+    View::composer('laravel-sitemap::sitemapindex', static function () use (&$failIndexRendering): void {
         if ($failIndexRendering) {
             throw new RuntimeException('Sitemap index template failed.');
         }
@@ -540,7 +540,7 @@ it('retries every entry after a full rebuild fails during assembly', function ()
     $this->artisan('sitemap:generate')->assertSuccessful();
 
     $failIndexRendering = true;
-    View::composer('sitemap::sitemapIndex.index', static function () use (&$failIndexRendering): void {
+    View::composer('laravel-sitemap::sitemapindex', static function () use (&$failIndexRendering): void {
         if ($failIndexRendering) {
             throw new RuntimeException('Sitemap index template failed.');
         }
@@ -623,47 +623,31 @@ it('retries a failed cache publication using the committed entry results', funct
     Queue::assertNotPushed(GenerateSitemap::class);
 });
 
-it('uses a single deployment timestamp for all entries rendered by a build', function (): void {
-    $this->travelTo(Carbon::parse('2026-01-02 UTC'));
-    $this->artisan('sitemap:set-deployment-timestamp')->assertSuccessful();
-
-    $entry = new CallbackSitemapEntry(function (): string {
-        $this->travelTo(Carbon::parse('2026-01-03 UTC'));
-        $this->artisan('sitemap:set-deployment-timestamp')->assertSuccessful();
-
-        return 'https://example.test/first';
-    });
-    app()->instance($entry::class, $entry);
-    config(['laravel-sitemap.entries' => [$entry::class, SitemapTestEntry::class]]);
-
-    Bus::dispatchNow(new GenerateSitemap);
-
-    $xml = new SimpleXMLElement($this->get('/sitemap.xml')->assertOk()->getContent());
-    $datesByUrl = [];
-
-    foreach ($xml->url as $url) {
-        $datesByUrl[(string) $url->loc] = Carbon::parse((string) $url->lastmod)->utc()->toDateString();
-    }
-
-    expect($datesByUrl)->toEqual([
-        'https://example.test/first' => '2026-01-02',
-        'https://example.test/test' => '2026-01-02',
-    ]);
-});
-
-it('keeps the deployment timestamp when the cache is cleared', function (): void {
+it('omits lastmod until an entry knows its modification date', function (): void {
     Queue::fake([GenerateSitemap::class]);
-    config(['laravel-sitemap.entries' => [SitemapTestEntry::class]]);
-    $this->travelTo(Carbon::parse('2026-01-02 UTC'));
-    $this->artisan('sitemap:set-deployment-timestamp')->assertSuccessful();
+    $entry = new CallbackSitemapEntry(fn (): string => 'https://example.test/callback');
+    app()->instance($entry::class, $entry);
+    config([
+        'laravel-sitemap.entries' => [$entry::class, SitemapTestEntry::class],
+        'laravel-sitemap.max_tags_per_sitemap' => 1,
+    ]);
 
-    Cache::store('sitemap')->flush();
-    $this->travelTo(Carbon::parse('2026-01-05 UTC'));
-    SitemapChanges::requestFullRebuild();
     Bus::dispatchNow(new GenerateSitemap);
 
-    $xml = new SimpleXMLElement($this->get('/sitemap.xml')->assertOk()->getContent());
-    expect(Carbon::parse((string) $xml->url[0]->lastmod)->utc()->toDateString())->toBe('2026-01-02');
+    $this->get('/sitemap.xml')->assertOk()->assertSee('sitemap_1.xml', false)->assertDontSee('<lastmod>', false);
+    $this->get('/sitemap_0.xml')->assertOk()->assertSee('https://example.test/callback', false)->assertDontSee('<lastmod>', false);
+    $this->get('/sitemap_1.xml')->assertOk()->assertSee('https://example.test/test', false)->assertDontSee('<lastmod>', false);
+
+    $this->travelTo(Carbon::parse('2026-01-03 UTC'));
+    SitemapChanges::record([$entry->modificationPage()]);
+    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
+
+    $index = new SimpleXMLElement($this->get('/sitemap.xml')->assertOk()->getContent());
+    $callback = new SimpleXMLElement($this->get('/sitemap_0.xml')->assertOk()->getContent());
+    expect((string) $index->sitemap[0]->lastmod)->toBe('2026-01-03T00:00:00+00:00')
+        ->and(isset($index->sitemap[1]->lastmod))->toBeFalse()
+        ->and((string) $callback->url->lastmod)->toBe('2026-01-03T00:00:00+00:00');
+    $this->get('/sitemap_1.xml')->assertOk()->assertDontSee('<lastmod>', false);
 });
 
 it('replaces an outdated publication left by a cache swap during recovery', function (): void {
@@ -1149,7 +1133,7 @@ it('stages the sitemap payload outside the database publication transaction', fu
         ->and($pointerWasActivated)->toBeTrue();
 });
 
-it('uses a custom model query on cold start and allows deployment opt-in', function (): void {
+it('uses a custom model query for cold-start dates', function (): void {
     Queue::fake([GenerateSitemap::class]);
     DB::table('sitemap_test_models')->insert([
         ['created_at' => '2026-01-02 00:00:00', 'updated_at' => '2026-01-02 00:00:00'],
@@ -1157,11 +1141,6 @@ it('uses a custom model query on cold start and allows deployment opt-in', funct
     ]);
     $entry = new class extends SitemapTestEntry
     {
-        protected function updatedOnDeployment(): bool
-        {
-            return true;
-        }
-
         /** @return list<Builder<SitemapTestModel>> */
         protected function trackedModelQueries(): array
         {
@@ -1169,11 +1148,11 @@ it('uses a custom model query on cold start and allows deployment opt-in', funct
         }
     };
 
-    expect($entry->getLastModificationDate(Carbon::parse('2026-01-01 UTC'))->toDateTimeString())->toBe('2026-01-02 00:00:00');
+    expect($entry->getLastModificationDate()?->toDateTimeString())->toBe('2026-01-02 00:00:00');
     $this->travelTo(Carbon::parse('2026-01-03 UTC'));
     SitemapChanges::record([$entry->modificationPage()]);
 
-    expect($entry->getLastModificationDate(Carbon::parse('2026-01-05 UTC'))->toDateTimeString())->toBe('2026-01-05 00:00:00');
+    expect($entry->getLastModificationDate()?->toDateTimeString())->toBe('2026-01-03 00:00:00');
 });
 
 it('does not queue recovery when a cached sitemap is current', function (): void {

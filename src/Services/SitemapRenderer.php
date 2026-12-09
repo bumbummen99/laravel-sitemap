@@ -8,18 +8,17 @@ use Carbon\CarbonImmutable;
 use LogicException;
 use RuntimeException;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
-use Spatie\Sitemap\SitemapIndex;
-use Spatie\Sitemap\Tags\Sitemap as SitemapTag;
 
 class SitemapRenderer
 {
-    public function renderEntry(SitemapEntry $entry, CarbonImmutable $deployment): RenderedEntry
+    public function renderEntry(SitemapEntry $entry): RenderedEntry
     {
-        $lastModifiedAt = CarbonImmutable::instance($entry->getLastModificationDate($deployment))->startOfSecond();
+        $lastModified = $entry->getLastModificationDate();
+        $lastModifiedAt = $lastModified === null ? null : CarbonImmutable::instance($lastModified)->startOfSecond();
         $urls = [];
         $seenUrls = [];
 
-        foreach ($entry->urls($deployment) as $tag) {
+        foreach ($entry->urls() as $tag) {
             $url = $tag->url;
 
             if (isset($seenUrls[$url])) {
@@ -64,7 +63,7 @@ class SitemapRenderer
         }
 
         $sitemaps = [];
-        $sitemapIndex = SitemapIndex::create();
+        $indexEntries = [];
 
         foreach ($chunks as $chunkIndex => $chunk) {
             if ($chunkIndex >= SitemapRenderOptions::MAX_SITEMAP_ITEMS) {
@@ -75,24 +74,20 @@ class SitemapRenderer
                 array_column($chunk, 'xml'),
                 $stylesheetUrl,
             );
-            $lastModified = $chunk[0]['entryModifiedAt'];
-
             // Index dates include page changes such as deletions, not just surviving URLs' dates.
+            $lastModified = $unrepresentedEntryModifiedAt;
+
             foreach ($chunk as $item) {
-                $lastModified = $lastModified->max($item['entryModifiedAt']);
+                $lastModified = self::latest($lastModified, $item['entryModifiedAt']);
             }
 
-            if ($unrepresentedEntryModifiedAt !== null) {
-                $lastModified = $lastModified->max($unrepresentedEntryModifiedAt);
-            }
-
-            $sitemapIndex->add(
-                SitemapTag::create($options->chunkUrl($chunkIndex))
-                    ->setLastModificationDate($lastModified),
-            );
+            $indexEntries[] = ['url' => $options->chunkUrl($chunkIndex), 'lastModified' => $lastModified];
         }
 
-        $index = $this->addStylesheet($sitemapIndex->render(), $stylesheetUrl);
+        $index = $this->addStylesheet(
+            $this->renderView('laravel-sitemap::sitemapindex', ['sitemaps' => $indexEntries]),
+            $stylesheetUrl,
+        );
 
         if (strlen($index) > $maxBytesPerSitemap) {
             throw new LogicException('The sitemap index exceeds the configured byte limit.');
@@ -104,8 +99,8 @@ class SitemapRenderer
     }
 
     /**
-     * @param  list<array{xml: string, entryModifiedAt: CarbonImmutable}>  $fragments
-     * @return list<list<array{xml: string, entryModifiedAt: CarbonImmutable}>>
+     * @param  list<array{xml: string, entryModifiedAt: CarbonImmutable|null}>  $fragments
+     * @return list<list<array{xml: string, entryModifiedAt: CarbonImmutable|null}>>
      */
     private function splitIntoChunks(array $fragments, int $maxTags, int $maxBytes, int $wrapperBytes): array
     {
@@ -140,7 +135,7 @@ class SitemapRenderer
     /**
      * @param  list<RenderedEntry>  $entries
      * @return array{
-     *     fragments: list<array{xml: string, entryModifiedAt: CarbonImmutable}>,
+     *     fragments: list<array{xml: string, entryModifiedAt: CarbonImmutable|null}>,
      *     unrepresentedEntryModifiedAt: CarbonImmutable|null
      * }
      */
@@ -164,8 +159,7 @@ class SitemapRenderer
             }
 
             if (! $entryHasUniqueUrl) {
-                $unrepresentedEntryModifiedAt = $unrepresentedEntryModifiedAt?->max($entry->lastModifiedAt)
-                    ?? $entry->lastModifiedAt;
+                $unrepresentedEntryModifiedAt = self::latest($unrepresentedEntryModifiedAt, $entry->lastModifiedAt);
             }
         }
 
@@ -173,6 +167,15 @@ class SitemapRenderer
             'fragments' => $fragments,
             'unrepresentedEntryModifiedAt' => $unrepresentedEntryModifiedAt,
         ];
+    }
+
+    private static function latest(?CarbonImmutable $first, ?CarbonImmutable $second): ?CarbonImmutable
+    {
+        if ($first === null || $second === null) {
+            return $first ?? $second;
+        }
+
+        return $first->max($second);
     }
 
     /** @param list<string> $fragments */

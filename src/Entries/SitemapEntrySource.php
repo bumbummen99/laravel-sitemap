@@ -20,15 +20,16 @@ abstract class SitemapEntrySource implements TrackedSitemapEntry
 
     protected function createUrl(
         string $location,
-        CarbonInterface $lastModificationDate,
+        ?CarbonInterface $lastModificationDate,
         ?Model $model = null,
     ): Url {
         return $this->configureUrl(Url::create($location), $lastModificationDate, $model);
     }
 
-    protected function configureUrl(Url $url, CarbonInterface $lastModificationDate, ?Model $model = null): Url
+    /** Apply the entry's defaults; a null date omits lastmod. */
+    protected function configureUrl(Url $url, ?CarbonInterface $lastModificationDate, ?Model $model = null): Url
     {
-        $url->setLastModificationDate($lastModificationDate);
+        $this->applyLastModificationDate($url, $lastModificationDate);
 
         if ($url->changeFrequency === null && $this->changeFrequency !== null) {
             $url->setChangeFrequency($this->changeFrequency);
@@ -39,7 +40,18 @@ abstract class SitemapEntrySource implements TrackedSitemapEntry
         }
 
         // Customizers can replace the tag, but the entry still owns its lastmod.
-        return $this->customizeUrl($url, $model)->setLastModificationDate($lastModificationDate);
+        return $this->applyLastModificationDate($this->customizeUrl($url, $model), $lastModificationDate);
+    }
+
+    private function applyLastModificationDate(Url $url, ?CarbonInterface $lastModificationDate): Url
+    {
+        if ($lastModificationDate === null) {
+            $url->lastModificationDate = null;
+
+            return $url;
+        }
+
+        return $url->setLastModificationDate($lastModificationDate);
     }
 
     protected function customizeUrl(Url $url, ?Model $model): Url

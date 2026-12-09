@@ -46,8 +46,8 @@ composer lint
    after commit; in request mode nothing is dispatched (see `GenerationMode`).
 2. **Render stale entries.** `SitemapGenerator` takes the generation lock and
    compares the snapshot's full-rebuild revision and each entry's source
-   revision with the current ones. It passes one immutable deployment timestamp
-   to the entries it renders. `SitemapRenderer` renders each yielded URL once
+   revision with the current ones. Entries supply their own dates; an unknown
+   date (`null`) omits `lastmod`. `SitemapRenderer` renders each yielded URL once
    using Spatie's tag view and returns an immutable `RenderedEntry`. The
    `SitemapEntryResult` and `SitemapSnapshot` models own how fragments and the
    manifest are encoded and parsed.
@@ -79,8 +79,8 @@ composer lint
    fail the read. Warm reads cannot detect a cache swapped for one holding an
    older pointer, so `sitemap:recover` calls `SitemapSnapshotCache::reconcile()`,
    which compares the pointer revision with the snapshot and re-warms when it
-   is behind. Keep durable state, such as the deployment timestamp, in the
-   database: the cache may be flushed at any time. In request mode, the controller checks for pending changes
+   is behind. Keep durable state in the database: the cache may be flushed at
+   any time. In request mode, the controller checks for pending changes
    and calls `SitemapGenerator::tryGenerate()` first, falling back to the last
    publication while another build runs or if the build fails.
 

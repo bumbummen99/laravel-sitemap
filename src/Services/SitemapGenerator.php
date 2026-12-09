@@ -11,7 +11,6 @@ use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Models\PageModification;
 use SkyRaptor\LaravelSitemap\Models\SitemapEntryResult;
 use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
-use SkyRaptor\LaravelSitemap\Support\DeploymentTimestamp;
 use Throwable;
 
 /** @phpstan-import-type EntryResultRow from SitemapEntryResult */
@@ -169,7 +168,6 @@ class SitemapGenerator
         }
 
         $results = [];
-        $deployment = null;
 
         foreach ($entries as $entryKey => $entry) {
             $version = $currentVersions[$entryKey];
@@ -185,9 +183,7 @@ class SitemapGenerator
                 continue;
             }
 
-            // All entries rendered by one build share one deployment timestamp.
-            $deployment ??= DeploymentTimestamp::get();
-            $results[] = SitemapEntryResult::row($entryKey, $version, $this->renderer->renderEntry($entry, $deployment));
+            $results[] = SitemapEntryResult::row($entryKey, $version, $this->renderer->renderEntry($entry));
         }
 
         return $results;

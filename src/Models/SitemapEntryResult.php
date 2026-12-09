@@ -13,10 +13,10 @@ use SkyRaptor\LaravelSitemap\Services\RenderedEntry;
  *
  * @property string $entry_key
  * @property int $source_version
- * @property string $last_modified_at
+ * @property string|null $last_modified_at
  * @property string $url_data
  *
- * @phpstan-type EntryResultRow array{entry_key: string, source_version: int, last_modified_at: string, url_data: string}
+ * @phpstan-type EntryResultRow array{entry_key: string, source_version: int, last_modified_at: string|null, url_data: string}
  */
 class SitemapEntryResult extends Model
 {

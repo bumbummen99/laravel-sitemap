@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Concerns;
 
+use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -39,31 +40,24 @@ trait TracksSitemapEntryChanges
         return true;
     }
 
-    public function getLastModificationDate(CarbonInterface $lastDeployment): CarbonInterface
+    /**
+     * The recorded page modification, or on cold start the latest tracked model update. Null when
+     * neither is known; override to supply a baseline, e.g. for content shipped with a deployment.
+     */
+    public function getLastModificationDate(): ?CarbonInterface
     {
         $page = $this->modificationPage();
 
         if ($page === null) {
-            return $lastDeployment;
+            return null;
         }
 
-        $modified = PageModification::lastModifiedAtFor($page);
-
-        if ($modified === null) {
-            return $this->latestTrackedModelModification($lastDeployment);
-        }
-
-        return $this->updatedOnDeployment() ? $modified->max($lastDeployment) : $modified;
+        return PageModification::lastModifiedAtFor($page) ?? $this->latestTrackedModelModification();
     }
 
-    protected function updatedOnDeployment(): bool
+    private function latestTrackedModelModification(): ?CarbonInterface
     {
-        return false;
-    }
-
-    private function latestTrackedModelModification(CarbonInterface $lastDeployment): CarbonInterface
-    {
-        $latest = $lastDeployment;
+        $latest = null;
         $models = $this->trackedModels();
         $queriesByModel = $this->trackedModelQueriesByModel($models);
 
@@ -74,7 +68,8 @@ trait TracksSitemapEntryChanges
                 ->value('updated_at');
 
             if ($updated !== null) {
-                $latest = $latest->max($updated);
+                $updated = CarbonImmutable::parse($updated);
+                $latest = $latest?->max($updated) ?? $updated;
             }
         }
 

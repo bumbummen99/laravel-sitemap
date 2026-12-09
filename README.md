@@ -98,7 +98,7 @@ List entry classes in `config/laravel-sitemap.php`:
 
 Each tracked Eloquent model must use `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges`. The concern listens for `created`, `updated`, and `deleted` inside database transactions and wraps individual saves and deletes in a transaction automatically. This lets the page timestamp and rebuild request commit with the change. An unchanged save does not request a rebuild. Override `shouldTrackModelChange()` on the entry to filter the model and event. For a model without a custom query, cold-start timestamps use its latest `updated_at` automatically.
 
-For individual URLs per model, use `EloquentSitemapEntry` and return a filtered Eloquent query. The query is iterated in chunks of 1,000 records, and each URL uses that model's `updated_at` as `lastmod` (or the deployment timestamp if it is missing). If the model implements Spatie's `Sitemapable`, its `toSitemapTag()` is used automatically, including any extra tags on its `Url`:
+For individual URLs per model, use `EloquentSitemapEntry` and return a filtered Eloquent query. The query is iterated in chunks of 1,000 records, and each URL uses that model's `updated_at` as `lastmod`; URLs whose model has no `updated_at` omit `lastmod`. Override `lastModificationDateFor(Model $model): ?CarbonInterface` to use another column or a baseline date. If the model implements Spatie's `Sitemapable`, its `toSitemapTag()` is used automatically, including any extra tags on its `Url`:
 
 ```php
 use Illuminate\Database\Eloquent\Builder;
@@ -144,9 +144,9 @@ class PublishedPostsEntry extends EloquentSitemapEntry
 
 The optional `stylesheet_url` is applied to sitemap XML and sitemap indexes. `max_tags_per_sitemap` defaults to 50,000 and accepts values from 1 through 50,000. `max_bytes_per_sitemap` defaults to 50,000,000 bytes (50 MB) and accepts values from 1 through 50,000,000. Files are split when either limit is reached, keeping each child sitemap and the index within the protocol size limit. If one URL fragment or the index itself cannot fit, the build fails and the previous publication remains available. When a sitemap is split, `/sitemap.xml` serves an index and numbered children such as `/sitemap_0.xml`; otherwise it serves a regular URL set. Index `lastmod` values use the page modification timestamps for entries represented in each child sitemap. Timestamps from entries with no unique URLs are also included in child index dates because removals can shift chunk boundaries; individual URL `lastmod` values remain unchanged.
 
-`modificationPage()` identifies which recorded changes should refresh an entry. It does not replace a dynamic URL's per-model `lastmod`. Fixed URLs use the recorded page modification time, or fall back to the latest tracked model update or deployment timestamp. Override `updatedOnDeployment(): bool` to return `true` if later deployments should also count as modifications. Built-in entries without a modification page use the deployment timestamp and must not track models or settings.
+`modificationPage()` identifies which recorded changes should refresh an entry. It does not replace a dynamic URL's per-model `lastmod`. Fixed URLs use the recorded page modification time, or fall back to the latest tracked model update. When neither is known, or the entry has no modification page, `lastmod` is omitted, as the sitemap protocol allows. The package never invents a date. For content that ships with your code, override `getLastModificationDate(): ?CarbonInterface` and return your own baseline, such as a date kept in config. Built-in entries without a modification page must not track models or settings.
 
-If neither built-in base class fits, implement `SkyRaptor\LaravelSitemap\Contracts\SitemapEntry` directly. Laravel resolves the configured class from its container. Implement `urls()` to yield Spatie `Url` tags, `getLastModificationDate()` for the entry's index timestamp, and `modificationPage()` for its stable revision key (or `null` for no page-specific invalidation). Both URL and date methods receive the same immutable deployment timestamp. For model, settings, or media tracking, implement `Contracts\TrackedSitemapEntry`; `Concerns\TracksSitemapEntryChanges` provides the same defaults and date handling as the built-in entries.
+If neither built-in base class fits, implement `SkyRaptor\LaravelSitemap\Contracts\SitemapEntry` directly. Laravel resolves the configured class from its container. Implement `urls()` to yield Spatie `Url` tags, `getLastModificationDate()` for the entry's index timestamp (or `null` if unknown), and `modificationPage()` for its stable revision key (or `null` for no page-specific invalidation). For model, settings, or media tracking, implement `Contracts\TrackedSitemapEntry`; `Concerns\TracksSitemapEntryChanges` provides the same defaults and date handling as the built-in entries.
 
 The package serves `/sitemap.xml` from the last successful build. Entry results and the published entry manifest are stored in the database, so a cold runtime cache can restore the previous XML without querying application models. Recorded page changes recompute only entries tied to that page. The first build and `sitemap:generate` recompute every configured entry. Run a full build after changing an entry's class, URL logic, or modification page. Persisted URL data requires database storage proportional to the sitemap output.
 
@@ -189,7 +189,6 @@ Both modes keep the same guarantees. Only stale entries are rendered, so most re
 After migrations and deployment, restart web and worker processes, then run:
 
 ```bash
-php artisan sitemap:set-deployment-timestamp
 php artisan sitemap:generate
 ```
 

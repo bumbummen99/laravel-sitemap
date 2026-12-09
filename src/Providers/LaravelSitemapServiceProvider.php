@@ -8,7 +8,6 @@ use Illuminate\Support\ServiceProvider;
 use LogicException;
 use SkyRaptor\LaravelSitemap\Console\Commands\GenerateSitemapCommand;
 use SkyRaptor\LaravelSitemap\Console\Commands\RecoverSitemapCommand;
-use SkyRaptor\LaravelSitemap\Console\Commands\SetDeploymentTimestampCommand;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Support\RevisionedSettingsCacheFactory;
 use Spatie\LaravelSettings\LaravelSettingsServiceProvider;
@@ -67,7 +66,6 @@ class LaravelSitemapServiceProvider extends ServiceProvider
         $this->commands([
             GenerateSitemapCommand::class,
             RecoverSitemapCommand::class,
-            SetDeploymentTimestampCommand::class,
         ]);
     }
 }

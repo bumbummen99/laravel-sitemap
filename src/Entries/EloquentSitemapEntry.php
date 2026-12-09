@@ -35,23 +35,23 @@ abstract class EloquentSitemapEntry extends SitemapEntrySource
     }
 
     /** @return iterable<Url> */
-    public function urls(CarbonInterface $lastDeployment): iterable
+    public function urls(): iterable
     {
         foreach ($this->query()->useWritePdo()->lazyById(1000) as $model) {
-            $lastModified = $model->getAttribute('updated_at');
-
-            if (! $lastModified instanceof CarbonInterface) {
-                $lastModified = $lastDeployment;
-            } elseif ($this->updatedOnDeployment()) {
-                $lastModified = $lastModified->max($lastDeployment);
-            }
-
-            yield from $this->urlsForTag($this->getUrlForModel($model), $lastModified, $model);
+            yield from $this->urlsForTag($this->getUrlForModel($model), $this->lastModificationDateFor($model), $model);
         }
     }
 
+    /** The model's lastmod; defaults to updated_at. Return null to omit it, or override to supply a baseline. */
+    protected function lastModificationDateFor(Model $model): ?CarbonInterface
+    {
+        $updatedAt = $model->getAttribute('updated_at');
+
+        return $updatedAt instanceof CarbonInterface ? $updatedAt : null;
+    }
+
     /** @return iterable<Url> */
-    private function urlsForTag(mixed $tag, CarbonInterface $lastModified, Model $model): iterable
+    private function urlsForTag(mixed $tag, ?CarbonInterface $lastModified, Model $model): iterable
     {
         if (is_string($tag)) {
             if (trim($tag) !== '') {

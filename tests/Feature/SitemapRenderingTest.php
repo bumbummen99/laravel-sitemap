@@ -55,12 +55,12 @@ it('captures URL tags and the index date before a custom entry mutates them', fu
             return null;
         }
 
-        public function getLastModificationDate(CarbonInterface $lastDeployment): CarbonInterface
+        public function getLastModificationDate(): ?CarbonInterface
         {
             return $this->modifiedAt;
         }
 
-        public function urls(CarbonInterface $lastDeployment): iterable
+        public function urls(): iterable
         {
             $tag = Url::create('https://example.test/first')->setLastModificationDate($this->modifiedAt);
             yield $tag;
@@ -101,12 +101,12 @@ it('splits sitemap files to stay within the protocol byte limit', function (): v
             return null;
         }
 
-        public function getLastModificationDate(CarbonInterface $lastDeployment): CarbonInterface
+        public function getLastModificationDate(): ?CarbonInterface
         {
-            return $lastDeployment;
+            return null;
         }
 
-        public function urls(CarbonInterface $lastDeployment): iterable
+        public function urls(): iterable
         {
             for ($index = 0; $index < 5; $index++) {
                 yield Url::create('https://example.test/'.str_repeat((string) $index, 400));
@@ -133,12 +133,12 @@ it('rejects a single URL fragment that cannot fit in a sitemap file', function (
             return null;
         }
 
-        public function getLastModificationDate(CarbonInterface $lastDeployment): CarbonInterface
+        public function getLastModificationDate(): ?CarbonInterface
         {
-            return $lastDeployment;
+            return null;
         }
 
-        public function urls(CarbonInterface $lastDeployment): iterable
+        public function urls(): iterable
         {
             yield Url::create('https://example.test/'.str_repeat('x', 2000));
         }
