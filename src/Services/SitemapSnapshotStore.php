@@ -7,6 +7,7 @@ namespace SkyRaptor\LaravelSitemap\Services;
 use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
+use LogicException;
 use SkyRaptor\LaravelSitemap\Models\SitemapEntryResult;
 use SkyRaptor\LaravelSitemap\Models\SitemapSnapshot;
 
@@ -29,9 +30,10 @@ class SitemapSnapshotStore
     }
 
     /** The revision of the published snapshot, or null before the first build. */
-    public function publishedRevision(): ?int
+    public function publishedRevision(?Connection $connection = null): ?int
     {
-        $revision = SitemapSnapshot::query()->useWritePdo()->whereKey(SitemapSnapshot::ID)->value('revision');
+        $revision = SitemapSnapshot::on($connection?->getNameWithReadWriteType())
+            ->useWritePdo()->whereKey(SitemapSnapshot::ID)->value('revision');
 
         return $revision === null ? null : (int) $revision;
     }
@@ -69,6 +71,10 @@ class SitemapSnapshotStore
     public function whileRevisionIsCurrent(int $revision, Closure $callback): bool
     {
         $connection = $this->database->connection();
+
+        if ($connection->transactionLevel() !== 0) {
+            throw new LogicException('Publish the sitemap outside a database transaction.');
+        }
 
         return $connection->transaction(
             fn (): bool => $this->lockSnapshot($connection)?->revision === $revision && $callback(),
@@ -111,32 +117,28 @@ class SitemapSnapshotStore
      *
      * @param  list<EntryResultRow>  $changedResults
      */
-    public function stageCandidateResults(int $requestedVersion, int $fullVersion, array $changedResults): void
+    public function stageCandidateResults(Connection $connection, int $requestedVersion, int $fullVersion, array $changedResults): void
     {
-        $connection = $this->database->connection();
+        $connection->table('sitemap_entry_result_candidates')
+            ->where('requested_version', '<', $requestedVersion)
+            ->delete();
 
-        $connection->transaction(function () use ($connection, $requestedVersion, $fullVersion, $changedResults): void {
-            $connection->table('sitemap_entry_result_candidates')
-                ->where('requested_version', '<', $requestedVersion)
-                ->delete();
+        foreach (array_chunk($changedResults, self::RESULT_WRITE_BATCH_SIZE) as $batch) {
+            $rows = array_map(
+                static fn (array $result): array => [
+                    'requested_version' => $requestedVersion,
+                    'full_version' => $fullVersion,
+                    ...$result,
+                ],
+                $batch,
+            );
 
-            foreach (array_chunk($changedResults, self::RESULT_WRITE_BATCH_SIZE) as $batch) {
-                $rows = array_map(
-                    static fn (array $result): array => [
-                        'requested_version' => $requestedVersion,
-                        'full_version' => $fullVersion,
-                        ...$result,
-                    ],
-                    $batch,
-                );
-
-                $connection->table('sitemap_entry_result_candidates')->upsert(
-                    $rows,
-                    ['requested_version', 'entry_key'],
-                    ['full_version', 'source_version', 'last_modified_at', 'url_data'],
-                );
-            }
-        });
+            $connection->table('sitemap_entry_result_candidates')->upsert(
+                $rows,
+                ['requested_version', 'entry_key'],
+                ['full_version', 'source_version', 'last_modified_at', 'url_data'],
+            );
+        }
     }
 
     /**

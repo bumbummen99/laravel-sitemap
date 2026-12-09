@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Services;
 
 use Closure;
+use Illuminate\Cache\RedisStore;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\Repository;
@@ -36,7 +37,7 @@ class SitemapSnapshotCache
     public function __construct(private readonly SitemapSnapshotStore $snapshots) {}
 
     /** The active publication named by the cache pointer, or null on a cache miss. */
-    public function activePublicationId(): ?string
+    public function activePublicationId(?int $minimumRevision = null): ?string
     {
         $value = $this->cache()->get(self::CACHE_KEY);
         $pointer = $this->pointer($value);
@@ -45,7 +46,9 @@ class SitemapSnapshotCache
             Log::warning('Ignoring an invalid cached sitemap publication.');
         }
 
-        return $pointer['publication_id'] ?? null;
+        return $pointer !== null && ($minimumRevision === null || $pointer['revision'] >= $minimumRevision)
+            ? $pointer['publication_id']
+            : null;
     }
 
     /** @return array<string, string>|null XML files keyed by filename, or null when the payload is missing. */
@@ -62,20 +65,24 @@ class SitemapSnapshotCache
         return null;
     }
 
-    public function cached(): ?SitemapPublication
+    public function cached(?int $minimumRevision = null): ?SitemapPublication
     {
         $value = $this->cache()->get(self::CACHE_KEY);
-        $publicationId = $this->pointer($value)['publication_id'] ?? null;
+        $pointer = $this->pointer($value);
 
-        if ($publicationId === null) {
-            $legacyFiles = $this->legacyFiles($value);
-
-            return $legacyFiles === null ? null : new SitemapPublication(null, $legacyFiles);
+        if ($minimumRevision !== null && ($pointer === null || $pointer['revision'] < $minimumRevision)) {
+            return null;
         }
 
-        $files = $this->payload($publicationId);
+        if ($pointer === null) {
+            $files = $this->legacyFiles($value);
 
-        return $files === null ? null : new SitemapPublication($publicationId, $files);
+            return $files === null ? null : new SitemapPublication(null, $files);
+        }
+
+        $files = $this->payload($pointer['publication_id']);
+
+        return $files === null ? null : new SitemapPublication($pointer['publication_id'], $files);
     }
 
     /** @param array<string, string> $sitemaps */
@@ -177,9 +184,9 @@ class SitemapSnapshotCache
     }
 
     /** Restore the database snapshot while the caller owns the restore lock. */
-    public function restoreUnlocked(): ?SitemapPublication
+    public function restoreUnlocked(?int $minimumRevision = null): ?SitemapPublication
     {
-        return $this->restoreFromSnapshot(replaceOlderRevision: false);
+        return $this->cached($minimumRevision) ?? $this->restoreFromSnapshot();
     }
 
     /**
@@ -190,36 +197,45 @@ class SitemapSnapshotCache
     public function reconcile(): bool
     {
         return $this->whileRestoring(function (): bool {
-            $pointer = $this->storedPointer();
+            $store = $this->cache()->getStore();
+            $value = $store->get(self::CACHE_KEY);
+            $pointer = $this->pointer($value);
+            $revision = $this->snapshots->publishedRevision();
 
-            if ($pointer !== null && ! $this->isBehindSnapshot($pointer)) {
+            if ($pointer !== null
+                && $pointer['revision'] >= ($revision ?? 0)
+                && $this->hasPayload($pointer['publication_id'])) {
                 return true;
             }
 
-            if ($pointer === null && $this->cached() !== null) {
+            if ($revision === null && $this->legacyFiles($value) !== null) {
                 return true;
             }
 
-            return $this->restoreFromSnapshot(replaceOlderRevision: true) !== null;
+            $restored = $this->restoreFromSnapshot();
+
+            if ($restored !== null && $restored->id === null) {
+                throw new RuntimeException('Failed to restore the sitemap publication to the cache.');
+            }
+
+            return $restored !== null;
         });
     }
 
-    private function restoreFromSnapshot(bool $replaceOlderRevision): ?SitemapPublication
+    private function hasPayload(string $publicationId): bool
     {
-        if ($replaceOlderRevision) {
-            $pointer = $this->storedPointer();
+        $store = $this->cache()->getStore();
+        $key = $this->publicationCacheKey($publicationId);
 
-            if ($pointer !== null && ! $this->isBehindSnapshot($pointer)) {
-                return new SitemapPublication($pointer['publication_id'], []);
-            }
-
-            if ($pointer === null && ($cached = $this->cached()) !== null) {
-                return $cached;
-            }
-        } elseif (($cached = $this->cached()) !== null) {
-            return $cached;
+        if ($store instanceof RedisStore) {
+            return (bool) $store->connection()->command('exists', [$store->getPrefix().$key]);
         }
 
+        return $this->isFileMap($store->get($key));
+    }
+
+    private function restoreFromSnapshot(): ?SitemapPublication
+    {
         $published = $this->snapshots->restorePublishedFiles();
 
         if ($published === null) {
@@ -247,10 +263,6 @@ class SitemapSnapshotCache
             $activated = $this->snapshots->whileRevisionIsCurrent(
                 $revision,
                 function () use ($revision, $publicationId, &$previousPublicationId): bool {
-                    if (($this->storedPointer()['revision'] ?? 0) > $revision) {
-                        return false;
-                    }
-
                     $activation = $this->activatePublication($revision, $publicationId);
 
                     if (! $activation['activated']) {
@@ -278,13 +290,6 @@ class SitemapSnapshotCache
         $this->discardPublication($previousPublicationId);
 
         return $publicationId;
-    }
-
-    /** Legacy values carry no revision and are served until the next build. */
-    /** @param array{revision: int, publication_id: string} $pointer */
-    private function isBehindSnapshot(array $pointer): bool
-    {
-        return $pointer['revision'] < ($this->snapshots->publishedRevision() ?? 0);
     }
 
     /** @phpstan-assert-if-true array<string, string> $value */

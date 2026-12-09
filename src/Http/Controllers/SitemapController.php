@@ -95,8 +95,10 @@ class SitemapController
      */
     private function generatedIfStale(string $filename): ?PublishedFile
     {
-        if (! $this->hasPendingRequest()) {
-            $file = $this->reader->published($filename);
+        $state = $this->requestState();
+
+        if ($state === null || ! $state['pending']) {
+            $file = $this->reader->published($filename, $state['revision'] ?? null);
 
             if ($file !== null) {
                 return $file;
@@ -108,14 +110,15 @@ class SitemapController
         return $files !== null ? PublishedFile::from($files, $filename) : $this->reader->published($filename);
     }
 
-    private function hasPendingRequest(): bool
+    /** @return array{pending: bool, revision: int|null}|null */
+    private function requestState(): ?array
     {
         try {
-            return SitemapRebuild::hasPendingRequest();
+            return SitemapRebuild::requestState();
         } catch (Throwable $exception) {
             report($exception);
 
-            return false;
+            return null;
         }
     }
 }

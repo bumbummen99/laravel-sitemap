@@ -1058,6 +1058,34 @@ it('does not let a build with an expired lock overwrite a newer publication', fu
         ->and(SitemapRebuild::hasPendingRequest())->toBeFalse();
 });
 
+it('rejects a stale build when another worker already completed the same request', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $generator = app(SitemapGenerator::class);
+    $firstRender = true;
+    $entry = new CallbackSitemapEntry(function () use (&$firstRender, $generator): string {
+        if ($firstRender) {
+            $firstRender = false;
+            app(SitemapSnapshotCache::class)->generationLock()->forceRelease();
+            expect($generator->generate()['sitemap.xml'])->toContain('https://example.test/winner');
+
+            return 'https://example.test/stale';
+        }
+
+        return 'https://example.test/winner';
+    });
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+
+    SitemapChanges::requestFullRebuild();
+
+    expect($generator->generate())->toBeNull();
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/winner', false)
+        ->assertDontSee('https://example.test/stale', false);
+
+    Cache::store('sitemap')->flush();
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/winner', false);
+});
+
 it('publishes the snapshot before a later change can supersede it', function (): void {
     Queue::fake([GenerateSitemap::class]);
     $url = 'https://example.test/previous';
@@ -1176,6 +1204,31 @@ it('does not expose a publication when its database transaction rolls back', fun
         ->assertDontSee('https://example.test/uncommitted', false);
 });
 
+it('rejects generation inside an outer database transaction', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $url = 'https://example.test/committed';
+    $entry = new CallbackSitemapEntry(function () use (&$url): string {
+        return $url;
+    });
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+    $generator = app(SitemapGenerator::class);
+    $generator->generate();
+
+    DB::beginTransaction();
+
+    try {
+        $url = 'https://example.test/rolled-back';
+        SitemapChanges::record(['callback']);
+        expect(fn () => $generator->generate())->toThrow(LogicException::class, 'outside a database transaction');
+    } finally {
+        DB::rollBack();
+    }
+
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/committed', false)
+        ->assertDontSee($url, false);
+});
+
 it('uses a custom model query for cold-start dates', function (): void {
     Queue::fake([GenerateSitemap::class]);
     DB::table('sitemap_test_models')->insert([
@@ -1226,6 +1279,20 @@ it('reconciles a current cache pointer without loading the XML payload', functio
     }
 
     expect($reads)->toBe([]);
+    Queue::assertNotPushed(GenerateSitemap::class);
+});
+
+it('warms a missing payload even when the cache pointer is current', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    Bus::dispatchNow(new GenerateSitemap);
+    $cache = Cache::store('sitemap');
+    $pointer = $cache->get(SitemapSnapshotCache::CACHE_KEY);
+    $cache->forget('sitemap:publication:'.$pointer['publication_id']);
+
+    $this->artisan('sitemap:recover')->assertSuccessful();
+
+    expect(app(SitemapSnapshotCache::class)->cached()?->files['sitemap.xml'])
+        ->toContain('https://example.test/test');
     Queue::assertNotPushed(GenerateSitemap::class);
 });
 

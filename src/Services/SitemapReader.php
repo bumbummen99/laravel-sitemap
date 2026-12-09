@@ -16,9 +16,9 @@ class SitemapReader
     ) {}
 
     /** Warm read: one small cache read, plus the payload when this server has not seen the publication yet. */
-    public function cached(string $filename): ?PublishedFile
+    public function cached(string $filename, ?int $minimumRevision = null): ?PublishedFile
     {
-        $publicationId = $this->cache->activePublicationId();
+        $publicationId = $this->cache->activePublicationId($minimumRevision);
 
         if ($publicationId === null) {
             return null;
@@ -42,16 +42,16 @@ class SitemapReader
     }
 
     /** Cold read from the stored snapshot, or null before the first build. */
-    public function restored(string $filename): ?PublishedFile
+    public function restored(string $filename, ?int $minimumRevision = null): ?PublishedFile
     {
-        return $this->cache->whileRestoring(function () use ($filename): ?PublishedFile {
-            $cached = $this->cached($filename);
+        return $this->cache->whileRestoring(function () use ($filename, $minimumRevision): ?PublishedFile {
+            $cached = $this->cached($filename, $minimumRevision);
 
             if ($cached !== null) {
                 return $cached;
             }
 
-            $publication = $this->cache->restoreUnlocked();
+            $publication = $this->cache->restoreUnlocked($minimumRevision);
 
             if ($publication === null) {
                 return null;
@@ -65,8 +65,8 @@ class SitemapReader
         });
     }
 
-    public function published(string $filename): ?PublishedFile
+    public function published(string $filename, ?int $minimumRevision = null): ?PublishedFile
     {
-        return $this->cached($filename) ?? $this->restored($filename);
+        return $this->cached($filename, $minimumRevision) ?? $this->restored($filename, $minimumRevision);
     }
 }

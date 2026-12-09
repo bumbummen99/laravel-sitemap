@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Services;
 
 use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
 use LogicException;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
@@ -33,9 +34,16 @@ class SitemapGenerator
      */
     public function generate(): ?array
     {
-        return $this->cache->generationLock()->block(1, function (): ?array {
+        $connection = $this->database->connection();
+
+        if ($connection->transactionLevel() !== 0) {
+            throw new LogicException('Generate the sitemap outside a database transaction.');
+        }
+
+        return $this->cache->generationLock()->block(1, function () use ($connection): ?array {
             // Capture the request first: changes recorded during this build stay pending for the next one.
             $rebuild = SitemapRebuild::current();
+            $revision = $this->snapshots->publishedRevision();
             $options = SitemapRenderOptions::fromConfiguration();
             $entries = $this->entriesByKey($this->sitemap->entries());
             $renderAll = $this->snapshots->publishedFullVersion() !== $rebuild->full_version;
@@ -52,29 +60,35 @@ class SitemapGenerator
                 $changedResults,
             );
             $files = $this->renderer->assemble($renderedEntries, $options);
-            $this->snapshots->stageCandidateResults(
-                $rebuild->requested_version,
-                $rebuild->full_version,
-                $changedResults,
-            );
-            $publicationId = $this->cache->stagePublication($files);
+            $staged = $connection->transaction(function () use ($connection, $rebuild, $revision, $changedResults): bool {
+                if ($this->lockBuild($connection, $rebuild, $revision) === null) {
+                    return false;
+                }
 
-            $connection = $this->database->connection();
+                $this->snapshots->stageCandidateResults($connection, $rebuild->requested_version, $rebuild->full_version, $changedResults);
+
+                return true;
+            });
+
+            if (! $staged) {
+                return null;
+            }
+
+            $publicationId = $this->cache->stagePublication($files);
 
             try {
                 $published = $connection->transaction(function () use (
                     $connection,
                     $rebuild,
+                    $revision,
                     $entryKeys,
                     $options,
                     $changedResults,
                     $files,
                 ): ?array {
-                    $current = SitemapRebuild::lockCurrent($connection);
+                    $current = $this->lockBuild($connection, $rebuild, $revision);
 
-                    if ($current->requested_version !== $rebuild->requested_version) {
-                        $this->snapshots->discardCandidateResults($connection, $rebuild->requested_version);
-
+                    if ($current === null) {
                         return null;
                     }
 
@@ -137,9 +151,17 @@ class SitemapGenerator
         });
     }
 
+    private function lockBuild(Connection $connection, SitemapRebuild $rebuild, ?int $revision): ?SitemapRebuild
+    {
+        $current = SitemapRebuild::lockCurrent($connection);
+
+        // The cache lock can disappear while another worker commits the same request.
+        return $current->requested_version === $rebuild->requested_version
+            && $this->snapshots->publishedRevision($connection) === $revision ? $current : null;
+    }
+
     /**
-     * Like generate(), but a running build or a failure leaves the published sitemap in place;
-     * the change stays pending for the next attempt.
+     * Like generate(), but reports failures so a request can still serve the last publication.
      *
      * @return array<string, string>|null The new XML files, or null when nothing was published.
      */

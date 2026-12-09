@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Cache\Events\WritingKey;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\Cache;
@@ -104,6 +105,32 @@ it('reports a failed build and serves the last published sitemap until a later r
 
     $setUrl('https://example.test/current');
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/current', false);
+});
+
+it('repairs a failed post-commit publication on the next request without rerendering', function (): void {
+    Exceptions::fake();
+    $setUrl = useCallbackEntry('https://example.test/previous');
+    $previous = $this->get('/sitemap.xml')->assertOk()->getContent();
+    $setUrl('https://example.test/committed');
+    SitemapChanges::record(['callback']);
+
+    Event::listen(WritingKey::class, static function (WritingKey $event): void {
+        if ($event->storeName === 'sitemap' && $event->key === SitemapSnapshotCache::CACHE_KEY) {
+            throw new RuntimeException('The pointer write failed.');
+        }
+    });
+
+    try {
+        $this->get('/sitemap.xml')->assertOk()->assertContent($previous);
+    } finally {
+        Event::forget(WritingKey::class);
+    }
+
+    expect(SitemapRebuild::hasPendingRequest())->toBeFalse();
+    $setUrl('fail');
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/committed', false);
+    expect(app(SitemapSnapshotCache::class)->cached()?->files['sitemap.xml'])
+        ->toContain('https://example.test/committed');
 });
 
 it('serves the cached sitemap if the database is unavailable in request mode', function (): void {

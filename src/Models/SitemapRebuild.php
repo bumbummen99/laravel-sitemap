@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property int $requested_version
  * @property int $completed_version
  * @property int $full_version
+ * @property int|null $snapshot_revision
  */
 class SitemapRebuild extends Model
 {
@@ -23,7 +24,12 @@ class SitemapRebuild extends Model
 
     protected $attributes = ['requested_version' => 0, 'completed_version' => 0, 'full_version' => 0];
 
-    protected $casts = ['requested_version' => 'integer', 'completed_version' => 'integer', 'full_version' => 'integer'];
+    protected $casts = [
+        'requested_version' => 'integer',
+        'completed_version' => 'integer',
+        'full_version' => 'integer',
+        'snapshot_revision' => 'integer',
+    ];
 
     /** Advance the request versions inside the same transaction as the page changes. */
     public static function recordRequest(string $connection, bool $full): void
@@ -65,6 +71,20 @@ class SitemapRebuild extends Model
     public static function hasPendingRequest(): bool
     {
         return self::query()->useWritePdo()->whereColumn('requested_version', '>', 'completed_version')->exists();
+    }
+
+    /** @return array{pending: bool, revision: int|null} */
+    public static function requestState(): array
+    {
+        $state = self::query()->useWritePdo()
+            ->select(['requested_version', 'completed_version'])
+            ->addSelect(['snapshot_revision' => SitemapSnapshot::query()->select('revision')->whereKey(SitemapSnapshot::ID)])
+            ->find(self::ID);
+
+        return [
+            'pending' => $state !== null && $state->requested_version > $state->completed_version,
+            'revision' => $state?->snapshot_revision,
+        ];
     }
 
     /** Mark this request complete unless a newer request arrived in the meantime. */
