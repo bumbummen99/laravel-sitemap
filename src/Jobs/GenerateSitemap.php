@@ -7,6 +7,7 @@ namespace SkyRaptor\LaravelSitemap\Jobs;
 use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 
 class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
@@ -23,6 +24,9 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
     public function handle(SitemapGenerator $generator): void
     {
-        $generator->generate();
+        // A build consumes a bounded number of changes, so keep going until the backlog is gone.
+        if ($generator->generate() !== null && SitemapChange::hasPending()) {
+            self::dispatch();
+        }
     }
 }

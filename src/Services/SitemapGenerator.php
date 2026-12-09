@@ -50,7 +50,7 @@ class SitemapGenerator
             $entries = $this->entriesByKey($this->sitemap->entries());
             $renderAll = $changes->full || $revision === null;
             $entryKeys = array_keys($entries);
-            $candidateResults = $this->snapshots->candidateResultsFor($changes->version(), $fullVersion, $entryKeys);
+            $candidateResults = $this->snapshots->candidateResultsFor($changes->capture(), $fullVersion, $entryKeys);
             $changedResults = $this->renderOutdatedEntries($entries, $renderAll, $candidateResults);
             $files = $this->renderer->assemble(
                 SitemapEntryResult::renderedInOrder($entryKeys, $connection->getNameWithReadWriteType(), $changedResults),
@@ -62,7 +62,7 @@ class SitemapGenerator
                     return false;
                 }
 
-                $this->snapshots->stageCandidateResults($connection, $changes->version(), $fullVersion, $changedResults);
+                $this->snapshots->stageCandidateResults($connection, $changes->capture(), $fullVersion, $changedResults);
 
                 return true;
             });
@@ -97,7 +97,7 @@ class SitemapGenerator
                     );
                     // Consumes only the captured changes, so changes recorded meanwhile stay pending.
                     $changes->consume($connection);
-                    $this->snapshots->discardCandidateResults($connection, $changes->version());
+                    $this->snapshots->discardCandidateResults($connection);
 
                     return ['revision' => $revision, 'files' => $files];
                 });
@@ -150,6 +150,22 @@ class SitemapGenerator
         // The cache lock can disappear while another worker commits. Changes recorded during this
         // build do not abort it: they stay pending, and their entries render next time.
         return $this->snapshots->publishedRevision($connection) === $revision;
+    }
+
+    /** Compact the change log unless a build is running; a running build drains it instead. */
+    public function compactChanges(): void
+    {
+        $lock = $this->cache->generationLock();
+
+        if (! $lock->get()) {
+            return;
+        }
+
+        try {
+            SitemapChange::compact($this->database->connection());
+        } finally {
+            $lock->release();
+        }
     }
 
     /**

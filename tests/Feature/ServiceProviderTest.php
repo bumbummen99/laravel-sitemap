@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Artisan;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 
@@ -49,20 +48,4 @@ it('creates the sitemap tables on migrate and removes them on rollback', functio
     foreach ($tables as $table) {
         expect(Schema::hasTable($table))->toBeFalse();
     }
-});
-
-it('turns a pending counter request into a full rebuild when upgrading to the change log', function (): void {
-    $options = [
-        '--path' => __DIR__.'/../../database/migrations',
-        '--realpath' => true,
-    ];
-    $this->artisan('migrate', $options)->assertSuccessful();
-    $this->artisan('migrate:rollback', [...$options, '--step' => 1])->assertSuccessful();
-    DB::table('sitemap_rebuilds')->insert(['id' => 1, 'requested_version' => 3, 'completed_version' => 2, 'full_version' => 0]);
-
-    $this->artisan('migrate', $options)->assertSuccessful();
-
-    expect(DB::table('sitemap_changes')->get(['page', 'full'])->map(fn (object $row): array => (array) $row)->all())
-        ->toBe([['page' => null, 'full' => 1]])
-        ->and(Schema::getColumnListing('sitemap_rebuilds'))->toBe(['id']);
 });

@@ -23,10 +23,13 @@ final readonly class SitemapChangeBatch
         public array $pages,
     ) {}
 
-    /** Identifies the captured state, so a retried build can reuse its staged entry results. */
-    public function version(): int
+    /**
+     * Identifies exactly the captured rows, so a retried build reuses staged entry results only
+     * when it consumes the same changes. A late commit with a lower ID changes the identity.
+     */
+    public function capture(): string
     {
-        return $this->ids === [] ? 0 : max($this->ids);
+        return hash('xxh128', implode(',', $this->ids));
     }
 
     /**

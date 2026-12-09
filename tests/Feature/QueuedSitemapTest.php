@@ -1635,3 +1635,101 @@ it('rejects duplicate cold-start queries for the same model', function (): void 
 
     $entry->getLastModificationDate(Carbon::parse('2026-01-01 UTC'));
 })->throws(LogicException::class, 'Invalid or duplicate sitemap query');
+
+function insertSitemapChanges(int $count, ?string $page, bool $full = false): void
+{
+    foreach (array_chunk(range(1, $count), 500) as $chunk) {
+        DB::table('sitemap_changes')->insert(array_map(static fn (int $second): array => [
+            'page' => $page,
+            'full' => $full,
+            'changed_at' => Carbon::parse('2026-01-01')->addSeconds($second)->toDateTimeString(),
+        ], $chunk));
+    }
+}
+
+it('does not delay a full rebuild behind a backlog of page changes', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $url = 'https://example.test/previous';
+    $entry = new CallbackSitemapEntry(function () use (&$url): string {
+        return $url;
+    });
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+    Bus::dispatchNow(new GenerateSitemap);
+
+    insertSitemapChanges(10_001, 'other');
+    $url = 'https://example.test/current';
+    SitemapChanges::requestFullRebuild();
+    Queue::fake([GenerateSitemap::class]);
+
+    Bus::dispatchNow(new GenerateSitemap);
+
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/current', false);
+    expect(DB::table('sitemap_changes')->count())->toBe(1)
+        ->and(PageModification::versionFor('other'))->toBe(10_001);
+
+    // The job keeps building until the remaining backlog is consumed.
+    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
+    expect(SitemapChange::hasPending())->toBeFalse()
+        ->and(PageModification::versionFor('other'))->toBe(10_001);
+});
+
+it('does not reuse staged entry results when a late change joins the same rebuild', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $url = 'https://example.test/previous';
+    $entry = new CallbackSitemapEntry(function () use (&$url): string {
+        return $url;
+    });
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+
+    SitemapChanges::record(['other']);
+    $lateId = (int) DB::table('sitemap_changes')->value('id');
+    Bus::dispatchNow(new GenerateSitemap);
+    SitemapChanges::requestFullRebuild();
+
+    Event::listen(WritingKey::class, static function (WritingKey $event): void {
+        // Fail while staging, after the entry results were saved but before the build commits.
+        if ($event->storeName === 'sitemap' && str_starts_with($event->key, 'sitemap:publication:')) {
+            throw new RuntimeException('Sitemap cache is unavailable.');
+        }
+    });
+    expect(fn () => Bus::dispatchNow(new GenerateSitemap))
+        ->toThrow(RuntimeException::class, 'Sitemap cache is unavailable.');
+    Event::forget(WritingKey::class);
+    expect(DB::table('sitemap_entry_result_candidates')->exists())->toBeTrue();
+
+    // A slower transaction commits a lower ID, so the newest captured change is still the same.
+    $url = 'https://example.test/current';
+    DB::table('sitemap_changes')->insert([
+        'id' => $lateId,
+        'page' => null,
+        'full' => true,
+        'changed_at' => now()->toDateTimeString(),
+    ]);
+    Bus::dispatchNow(new GenerateSitemap);
+
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/current', false);
+    expect(SitemapChange::hasPending())->toBeFalse();
+});
+
+it('compacts a backlog of changes during recovery without changing page versions', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    insertSitemapChanges(1_500, 'hot');
+    insertSitemapChanges(2, null, true);
+    $version = PageModification::versionFor('hot');
+    $lastModifiedAt = PageModification::lastModifiedAtFor('hot');
+
+    $this->artisan('sitemap:recover')->assertSuccessful();
+
+    expect(DB::table('sitemap_changes')->count())->toBe(2)
+        ->and(PageModification::versionFor('hot'))->toBe($version)->toBe(1_500)
+        ->and(PageModification::lastModifiedAtFor('hot')?->equalTo($lastModifiedAt))->toBeTrue();
+    Queue::assertPushed(GenerateSitemap::class);
+
+    Bus::dispatchNow(new GenerateSitemap);
+
+    expect(SitemapChange::hasPending())->toBeFalse()
+        ->and(PageModification::versionFor('hot'))->toBe(1_500)
+        ->and(PageModification::lastModifiedAtFor('hot')?->equalTo($lastModifiedAt))->toBeTrue();
+});

@@ -82,12 +82,12 @@ class SitemapSnapshotStore
     }
 
     /**
-     * Load staged results that belong to this exact rebuild request.
+     * Load staged results that belong to this exact set of captured changes.
      *
      * @param  list<string>  $entryKeys
      * @return list<EntryResultRow>
      */
-    public function candidateResultsFor(int $requestedVersion, int $fullVersion, array $entryKeys): array
+    public function candidateResultsFor(string $capture, int $fullVersion, array $entryKeys): array
     {
         $results = [];
         $connection = $this->database->connection();
@@ -95,7 +95,7 @@ class SitemapSnapshotStore
         foreach (array_chunk($entryKeys, self::RESULT_DELETE_BATCH_SIZE) as $batch) {
             foreach ($connection->table('sitemap_entry_result_candidates')
                 ->useWritePdo()
-                ->where('requested_version', $requestedVersion)
+                ->where('capture', $capture)
                 ->where('full_version', $fullVersion)
                 ->whereIn('entry_key', $batch)
                 ->get(['entry_key', 'source_version', 'last_modified_at', 'url_data']) as $result) {
@@ -138,16 +138,16 @@ class SitemapSnapshotStore
      *
      * @param  list<array{entry_key: string, source_version: int, last_modified_at: string|null, url_data: string}>  $changedResults
      */
-    public function stageCandidateResults(Connection $connection, int $requestedVersion, int $fullVersion, array $changedResults): void
+    public function stageCandidateResults(Connection $connection, string $capture, int $fullVersion, array $changedResults): void
     {
         $connection->table('sitemap_entry_result_candidates')
-            ->where('requested_version', '<', $requestedVersion)
+            ->where('capture', '!=', $capture)
             ->delete();
 
         foreach (array_chunk($changedResults, self::RESULT_WRITE_BATCH_SIZE) as $batch) {
             $rows = array_map(
                 static fn (array $result): array => [
-                    'requested_version' => $requestedVersion,
+                    'capture' => $capture,
                     'full_version' => $fullVersion,
                     ...$result,
                 ],
@@ -156,7 +156,7 @@ class SitemapSnapshotStore
 
             $connection->table('sitemap_entry_result_candidates')->upsert(
                 $rows,
-                ['requested_version', 'entry_key'],
+                ['capture', 'entry_key'],
                 ['full_version', 'source_version', 'last_modified_at', 'url_data'],
             );
         }
@@ -201,11 +201,10 @@ class SitemapSnapshotStore
         return $revision;
     }
 
-    public function discardCandidateResults(Connection $connection, int $requestedVersion): void
+    /** Builds publish one at a time, so no staged result outlives a committed build. */
+    public function discardCandidateResults(Connection $connection): void
     {
-        $connection->table('sitemap_entry_result_candidates')
-            ->where('requested_version', '<=', $requestedVersion)
-            ->delete();
+        $connection->table('sitemap_entry_result_candidates')->delete();
 
         $referenced = [];
         foreach (['sitemap_entry_results', 'sitemap_entry_result_candidates'] as $table) {

@@ -60,7 +60,7 @@ class PageModification extends Model
 
         foreach (array_chunk(array_values(array_unique($pages)), self::VERSION_BATCH_SIZE) as $batch) {
             $folded = self::query()->toBase()->select(['page', 'cache_version as page_version'])->whereIn('page', $batch);
-            $pending = SitemapChange::query()->toBase()->select('page')->selectRaw('count(*) as page_version')
+            $pending = SitemapChange::query()->toBase()->select('page')->selectRaw('sum(weight) as page_version')
                 ->whereIn('page', $batch)->groupBy('page');
 
             // One statement, so a build folding pending changes meanwhile cannot lower a version.

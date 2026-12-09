@@ -18,9 +18,17 @@ return new class extends Migration
 
         Schema::create('sitemap_rebuilds', function (Blueprint $table): void {
             $table->unsignedTinyInteger('id')->primary();
-            $table->unsignedBigInteger('requested_version')->default(0);
-            $table->unsignedBigInteger('completed_version')->default(0);
-            $table->unsignedBigInteger('full_version')->default(0);
+        });
+
+        Schema::create('sitemap_changes', function (Blueprint $table): void {
+            $table->id();
+            $table->string('page')->nullable();
+            $table->boolean('full')->default(false);
+            // How many recorded changes this row stands for once compacted.
+            $table->unsignedBigInteger('weight')->default(1);
+            $table->timestamp('changed_at');
+            $table->index('page');
+            $table->index(['full', 'id']);
         });
 
         Schema::create('sitemap_entry_results', function (Blueprint $table): void {
@@ -31,13 +39,13 @@ return new class extends Migration
         });
 
         Schema::create('sitemap_entry_result_candidates', function (Blueprint $table): void {
-            $table->unsignedBigInteger('requested_version');
+            $table->char('capture', 32);
             $table->unsignedBigInteger('full_version');
             $table->string('entry_key', 64);
             $table->unsignedBigInteger('source_version');
             $table->string('last_modified_at', 40)->nullable();
             $table->longText('url_data');
-            $table->primary(['requested_version', 'entry_key']);
+            $table->primary(['capture', 'entry_key']);
         });
 
         Schema::create('sitemap_snapshots', function (Blueprint $table): void {
@@ -54,6 +62,7 @@ return new class extends Migration
         Schema::dropIfExists('sitemap_snapshots');
         Schema::dropIfExists('sitemap_entry_result_candidates');
         Schema::dropIfExists('sitemap_entry_results');
+        Schema::dropIfExists('sitemap_changes');
         Schema::dropIfExists('sitemap_rebuilds');
         Schema::dropIfExists('sitemap_page_modifications');
     }
