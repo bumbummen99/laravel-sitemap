@@ -38,8 +38,6 @@ beforeEach(function (): void {
 it('serves warm reads from the local copy with one small cache read and no database', function (): void {
     Bus::dispatchNow(new GenerateSitemap);
     $published = $this->get('/sitemap.xml')->assertOk()->getContent();
-    $publication = Cache::store('sitemap')->get(SitemapSnapshotCache::CACHE_KEY);
-
     $reads = [];
     Event::listen([CacheHit::class, CacheMissed::class], static function (CacheHit|CacheMissed $event) use (&$reads): void {
         $reads[] = $event->key;
@@ -54,11 +52,7 @@ it('serves warm reads from the local copy with one small cache read and no datab
         DB::setDefaultConnection($connection);
     }
 
-    expect($reads)->toBe([
-        SitemapSnapshotCache::CACHE_KEY,
-        SitemapSnapshotCache::CACHE_KEY,
-        'sitemap:publication:'.$publication['publication_id'],
-    ])
+    expect($reads)->toBe([SitemapSnapshotCache::CACHE_KEY, SitemapSnapshotCache::CACHE_KEY])
         ->and(File::directories($this->localSitemapPath))->toHaveCount(1);
 });
 
@@ -106,6 +100,8 @@ it('falls back to the cached payload when a local publication file disappears', 
     expect(File::isDirectory(dirname($localFile)))->toBeTrue();
 
     $this->get('/sitemap.xml')->assertOk()->assertContent($published);
+
+    expect(File::exists($localFile))->toBeTrue();
 });
 
 it('serves from the shared cache when the local copy is disabled or unwritable', function (bool $enabled): void {

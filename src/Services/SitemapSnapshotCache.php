@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Services;
 
+use Closure;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\Repository;
@@ -22,7 +23,11 @@ class SitemapSnapshotCache
 
     public const string LOCK_KEY = 'sitemap:generate';
 
+    public const string RESTORE_LOCK_KEY = 'sitemap:restore';
+
     public const int LOCK_TTL_SECONDS = 120;
+
+    private const int RESTORE_LOCK_WAIT_SECONDS = 5;
 
     private const string PUBLICATION_CACHE_PREFIX = 'sitemap:publication:';
 
@@ -89,18 +94,26 @@ class SitemapSnapshotCache
     /**
      * Switch the cache pointer while the caller holds the snapshot lock at this revision.
      *
-     * @return string|null The previously active payload.
+     * @return array{activated: bool, previous_publication_id: string|null}
      */
-    public function activatePublication(int $revision, string $publicationId): ?string
+    public function activatePublication(int $revision, string $publicationId): array
     {
-        $previousPublicationId = $this->storedPointer()['publication_id'] ?? null;
+        $previousPointer = $this->storedPointer();
+
+        if (($previousPointer['revision'] ?? 0) > $revision) {
+            return ['activated' => false, 'previous_publication_id' => null];
+        }
+
         $pointer = ['revision' => $revision, 'publication_id' => $publicationId];
 
         if (! $this->cache()->forever(self::CACHE_KEY, $pointer)) {
             throw new RuntimeException('Failed to publish the sitemap.');
         }
 
-        return $previousPublicationId;
+        return [
+            'activated' => true,
+            'previous_publication_id' => $previousPointer['publication_id'] ?? null,
+        ];
     }
 
     /**
@@ -125,17 +138,46 @@ class SitemapSnapshotCache
 
     public function generationLock(): Lock
     {
+        return $this->lock(self::LOCK_KEY);
+    }
+
+    private function restoreLock(): Lock
+    {
+        return $this->lock(self::RESTORE_LOCK_KEY);
+    }
+
+    private function lock(string $key): Lock
+    {
         $store = $this->cache()->getStore();
 
         if (! $store instanceof LockProvider) {
             throw new RuntimeException('The sitemap cache store does not support locks.');
         }
 
-        return $store->lock(self::LOCK_KEY, self::LOCK_TTL_SECONDS);
+        return $store->lock($key, self::LOCK_TTL_SECONDS);
     }
 
     /** The published sitemap, or null before the first build. Warms the cache from the stored snapshot. */
     public function restore(): ?SitemapPublication
+    {
+        return $this->whileRestoring(fn (): ?SitemapPublication => $this->restoreUnlocked());
+    }
+
+    /**
+     * Serialize cache restoration and let readers install the local copy before releasing the lock.
+     *
+     * @template TValue
+     *
+     * @param  Closure(): TValue  $callback
+     * @return TValue
+     */
+    public function whileRestoring(Closure $callback): mixed
+    {
+        return $this->restoreLock()->block(self::RESTORE_LOCK_WAIT_SECONDS, $callback);
+    }
+
+    /** Restore the database snapshot while the caller owns the restore lock. */
+    public function restoreUnlocked(): ?SitemapPublication
     {
         return $this->restoreFromSnapshot(replaceOlderRevision: false);
     }
@@ -145,43 +187,48 @@ class SitemapSnapshotCache
      * that was swapped for another endpoint, or restored from a backup, can hold an outdated pointer
      * that warm reads cannot detect without the database.
      */
-    public function reconcile(): ?SitemapPublication
+    public function reconcile(): bool
     {
-        $cached = $this->cached();
+        return $this->whileRestoring(function (): bool {
+            $pointer = $this->storedPointer();
 
-        return $cached !== null && ! $this->isBehindSnapshot()
-            ? $cached
-            : $this->restoreFromSnapshot(replaceOlderRevision: true);
+            if ($pointer !== null && ! $this->isBehindSnapshot($pointer)) {
+                return true;
+            }
+
+            if ($pointer === null && $this->cached() !== null) {
+                return true;
+            }
+
+            return $this->restoreFromSnapshot(replaceOlderRevision: true) !== null;
+        });
     }
 
     private function restoreFromSnapshot(bool $replaceOlderRevision): ?SitemapPublication
     {
-        // The lock only keeps concurrent cold readers from warming the same publication;
-        // the snapshot revision orders warming against builds.
-        $lock = $this->generationLock();
-        $canWarm = $lock->get();
+        if ($replaceOlderRevision) {
+            $pointer = $this->storedPointer();
 
-        try {
-            $cached = $this->cached();
+            if ($pointer !== null && ! $this->isBehindSnapshot($pointer)) {
+                return new SitemapPublication($pointer['publication_id'], []);
+            }
 
-            if ($cached !== null && ! ($replaceOlderRevision && $this->isBehindSnapshot())) {
+            if ($pointer === null && ($cached = $this->cached()) !== null) {
                 return $cached;
             }
-
-            $published = $this->snapshots->restorePublishedFiles();
-
-            if ($published === null) {
-                return null;
-            }
-
-            $publicationId = $canWarm ? $this->warm($published['revision'], $published['files']) : null;
-
-            return new SitemapPublication($publicationId, $published['files']);
-        } finally {
-            if ($canWarm) {
-                $lock->release();
-            }
+        } elseif (($cached = $this->cached()) !== null) {
+            return $cached;
         }
+
+        $published = $this->snapshots->restorePublishedFiles();
+
+        if ($published === null) {
+            return null;
+        }
+
+        $publicationId = $this->warm($published['revision'], $published['files']);
+
+        return new SitemapPublication($publicationId, $published['files']);
     }
 
     /**
@@ -204,7 +251,13 @@ class SitemapSnapshotCache
                         return false;
                     }
 
-                    $previousPublicationId = $this->activatePublication($revision, $publicationId);
+                    $activation = $this->activatePublication($revision, $publicationId);
+
+                    if (! $activation['activated']) {
+                        return false;
+                    }
+
+                    $previousPublicationId = $activation['previous_publication_id'];
 
                     return true;
                 },
@@ -228,11 +281,10 @@ class SitemapSnapshotCache
     }
 
     /** Legacy values carry no revision and are served until the next build. */
-    private function isBehindSnapshot(): bool
+    /** @param array{revision: int, publication_id: string} $pointer */
+    private function isBehindSnapshot(array $pointer): bool
     {
-        $pointer = $this->storedPointer();
-
-        return $pointer !== null && $pointer['revision'] < ($this->snapshots->publishedRevision() ?? 0);
+        return $pointer['revision'] < ($this->snapshots->publishedRevision() ?? 0);
     }
 
     /** @phpstan-assert-if-true array<string, string> $value */

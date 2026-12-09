@@ -385,7 +385,7 @@ it('warms the runtime cache during recovery without queuing a rebuild', function
     'invalid cached child' => [['sitemap.xml' => '<outdated/>', 'sitemap_0.xml' => 42]],
 ]);
 
-it('serves the committed snapshot without warming the cache during a rebuild', function (): void {
+it('restores the committed snapshot during a rebuild before publishing the new one', function (): void {
     Queue::fake([GenerateSitemap::class]);
     $readDuringBuild = false;
     $entry = new CallbackSitemapEntry(function () use (&$readDuringBuild): string {
@@ -395,7 +395,10 @@ it('serves the committed snapshot without warming the cache during a rebuild', f
 
         $readDuringBuild = false;
         $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/previous', false);
-        expect(Cache::store('sitemap')->get(SitemapSnapshotCache::CACHE_KEY))->toBeNull();
+        $pointer = Cache::store('sitemap')->get(SitemapSnapshotCache::CACHE_KEY);
+        expect($pointer['revision'])->toBe(1)
+            ->and(Cache::store('sitemap')->get('sitemap:publication:'.$pointer['publication_id'])['sitemap.xml'])
+            ->toContain('https://example.test/previous');
 
         return 'https://example.test/current';
     });
@@ -585,7 +588,7 @@ it('serves the stored sitemap on a cold read when the cache rejects it', functio
     Exceptions::assertReported(RuntimeException::class);
 });
 
-it('retries a failed cache publication using the committed entry results', function (): void {
+it('recovers a failed cache publication using the committed entry results', function (): void {
     Queue::fake([GenerateSitemap::class]);
     $url = 'https://example.test/previous';
     $entry = new CallbackSitemapEntry(function () use (&$url): string {
@@ -614,12 +617,9 @@ it('retries a failed cache publication using the committed entry results', funct
     $url = 'https://example.test/unrecorded';
     Queue::fake([GenerateSitemap::class]);
     $this->artisan('sitemap:recover')->assertSuccessful();
-    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
     $this->get('/sitemap.xml')->assertOk()
         ->assertSee('https://example.test/current', false)->assertDontSee($url, false);
 
-    Queue::fake([GenerateSitemap::class]);
-    $this->artisan('sitemap:recover')->assertSuccessful();
     Queue::assertNotPushed(GenerateSitemap::class);
 });
 
@@ -1133,6 +1133,49 @@ it('stages the sitemap payload outside the database publication transaction', fu
         ->and($pointerWasActivated)->toBeTrue();
 });
 
+it('does not expose a publication when its database transaction rolls back', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $url = 'https://example.test/previous';
+    $entry = new CallbackSitemapEntry(function () use (&$url): string {
+        return $url;
+    });
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+
+    Bus::dispatchNow(new GenerateSitemap);
+    $this->get('/sitemap.xml')->assertOk()->assertSee($url, false);
+
+    $url = 'https://example.test/uncommitted';
+    SitemapChanges::record([$entry->modificationPage()]);
+    $pointerWasWritten = false;
+
+    Event::listen(WritingKey::class, function (WritingKey $event) use (&$pointerWasWritten): void {
+        if ($event->key === SitemapSnapshotCache::CACHE_KEY) {
+            $pointerWasWritten = true;
+        }
+    });
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query): void {
+        $sql = strtolower(ltrim($query->sql));
+
+        if (str_starts_with($sql, 'update') && str_contains($sql, 'sitemap_rebuilds')) {
+            throw new RuntimeException('Simulated database failure before commit.');
+        }
+    });
+
+    try {
+        expect(fn () => Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole()))
+            ->toThrow(RuntimeException::class, 'Simulated database failure before commit');
+    } finally {
+        Event::forget(WritingKey::class);
+        Event::forget(QueryExecuted::class);
+    }
+
+    expect($pointerWasWritten)->toBeFalse();
+    $this->get('/sitemap.xml')->assertOk()
+        ->assertSee('https://example.test/previous', false)
+        ->assertDontSee('https://example.test/uncommitted', false);
+});
+
 it('uses a custom model query for cold-start dates', function (): void {
     Queue::fake([GenerateSitemap::class]);
     DB::table('sitemap_test_models')->insert([
@@ -1163,6 +1206,50 @@ it('does not queue recovery when a cached sitemap is current', function (): void
     Queue::fake([GenerateSitemap::class]);
     $this->artisan('sitemap:recover')->assertSuccessful();
 
+    Queue::assertNotPushed(GenerateSitemap::class);
+});
+
+it('reconciles a current cache pointer without loading the XML payload', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    Bus::dispatchNow(new GenerateSitemap);
+
+    $reads = [];
+    Event::listen([CacheHit::class, CacheMissed::class], static function (CacheHit|CacheMissed $event) use (&$reads): void {
+        $reads[] = $event->key;
+    });
+
+    try {
+        $this->artisan('sitemap:recover')->assertSuccessful();
+    } finally {
+        Event::forget(CacheHit::class);
+        Event::forget(CacheMissed::class);
+    }
+
+    expect($reads)->toBe([]);
+    Queue::assertNotPushed(GenerateSitemap::class);
+});
+
+it('does not restore the sitemap from the database while another cold restore is active', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $store = Cache::store('sitemap')->getStore();
+    assert($store instanceof LockProvider);
+    $lock = $store->lock(SitemapSnapshotCache::RESTORE_LOCK_KEY, SitemapSnapshotCache::LOCK_TTL_SECONDS);
+    expect($lock->get())->toBeTrue();
+
+    $snapshotReads = 0;
+    DB::listen(static function (QueryExecuted $query) use (&$snapshotReads): void {
+        if (str_contains(strtolower($query->sql), 'sitemap_snapshots')) {
+            $snapshotReads++;
+        }
+    });
+
+    try {
+        $this->get('/sitemap.xml')->assertServiceUnavailable()->assertHeader('Retry-After', '5');
+    } finally {
+        $lock->release();
+    }
+
+    expect($snapshotReads)->toBe(0);
     Queue::assertNotPushed(GenerateSitemap::class);
 });
 

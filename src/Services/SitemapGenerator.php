@@ -60,7 +60,6 @@ class SitemapGenerator
             $publicationId = $this->cache->stagePublication($files);
 
             $connection = $this->database->connection();
-            $previousPublicationId = null;
 
             try {
                 $published = $connection->transaction(function () use (
@@ -70,8 +69,6 @@ class SitemapGenerator
                     $options,
                     $changedResults,
                     $files,
-                    $publicationId,
-                    &$previousPublicationId,
                 ): ?array {
                     $current = SitemapRebuild::lockCurrent($connection);
 
@@ -88,11 +85,10 @@ class SitemapGenerator
                         $rebuild->full_version,
                         $changedResults,
                     );
-                    $previousPublicationId = $this->cache->activatePublication($revision, $publicationId);
                     $current->complete();
                     $this->snapshots->discardCandidateResults($connection, $rebuild->requested_version);
 
-                    return $files;
+                    return ['revision' => $revision, 'files' => $files];
                 });
             } catch (Throwable $exception) {
                 $this->cache->discardPublication($publicationId);
@@ -102,11 +98,42 @@ class SitemapGenerator
 
             if ($published === null) {
                 $this->cache->discardPublication($publicationId);
-            } else {
-                $this->cache->discardPublication($previousPublicationId);
+
+                return null;
             }
 
-            return $published;
+            $previousPublicationId = null;
+
+            try {
+                $activated = $this->snapshots->whileRevisionIsCurrent(
+                    $published['revision'],
+                    function () use ($published, $publicationId, &$previousPublicationId): bool {
+                        $activation = $this->cache->activatePublication($published['revision'], $publicationId);
+
+                        if (! $activation['activated']) {
+                            return false;
+                        }
+
+                        $previousPublicationId = $activation['previous_publication_id'];
+
+                        return true;
+                    },
+                );
+            } catch (Throwable $exception) {
+                $this->cache->discardPublication($publicationId);
+
+                throw $exception;
+            }
+
+            if (! $activated) {
+                $this->cache->discardPublication($publicationId);
+
+                return null;
+            }
+
+            $this->cache->discardPublication($previousPublicationId);
+
+            return $published['files'];
         });
     }
 

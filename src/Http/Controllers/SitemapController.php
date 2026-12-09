@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Http\Controllers;
 
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use SkyRaptor\LaravelSitemap\Enums\GenerationMode;
@@ -35,15 +36,17 @@ class SitemapController
     private function serve(Request $request, string $filename): Response
     {
         $cachePolicy = SitemapCachePolicy::fromConfiguration();
-        $file = GenerationMode::fromConfiguration() === GenerationMode::Request
-            ? $this->generatedIfStale($filename)
-            : $this->publishedOrQueued($filename);
+
+        try {
+            $file = GenerationMode::fromConfiguration() === GenerationMode::Request
+                ? $this->generatedIfStale($filename)
+                : $this->publishedOrQueued($filename);
+        } catch (LockTimeoutException) {
+            return $this->unavailable($cachePolicy, 5);
+        }
 
         if ($file === null) {
-            return $cachePolicy->uncacheable(
-                response('Sitemap is temporarily unavailable.', Response::HTTP_SERVICE_UNAVAILABLE)
-                    ->header('Retry-After', '60'),
-            );
+            return $this->unavailable($cachePolicy);
         }
 
         if ($file->xml === null) {
@@ -54,6 +57,14 @@ class SitemapController
             response($file->xml, Response::HTTP_OK, ['Content-Type' => 'application/xml']),
             $file->xml,
             $request,
+        );
+    }
+
+    private function unavailable(SitemapCachePolicy $cachePolicy, int $retryAfter = 60): Response
+    {
+        return $cachePolicy->uncacheable(
+            response('Sitemap is temporarily unavailable.', Response::HTTP_SERVICE_UNAVAILABLE)
+                ->header('Retry-After', (string) $retryAfter),
         );
     }
 

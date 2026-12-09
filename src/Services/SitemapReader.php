@@ -44,17 +44,25 @@ class SitemapReader
     /** Cold read from the stored snapshot, or null before the first build. */
     public function restored(string $filename): ?PublishedFile
     {
-        $publication = $this->cache->restore();
+        return $this->cache->whileRestoring(function () use ($filename): ?PublishedFile {
+            $cached = $this->cached($filename);
 
-        if ($publication === null) {
-            return null;
-        }
+            if ($cached !== null) {
+                return $cached;
+            }
 
-        if ($publication->id !== null) {
-            $this->localCopy->install($publication->id, $publication->files);
-        }
+            $publication = $this->cache->restoreUnlocked();
 
-        return PublishedFile::from($publication->files, $filename);
+            if ($publication === null) {
+                return null;
+            }
+
+            if ($publication->id !== null) {
+                $this->localCopy->install($publication->id, $publication->files);
+            }
+
+            return PublishedFile::from($publication->files, $filename);
+        });
     }
 
     public function published(string $filename): ?PublishedFile

@@ -150,7 +150,7 @@ If neither built-in base class fits, implement `SkyRaptor\LaravelSitemap\Contrac
 
 The package serves `/sitemap.xml` from the last successful build. Entry results and the published entry manifest are stored in the database, so a cold runtime cache can restore the previous XML without querying application models. Recorded page changes recompute only entries tied to that page. The first build and `sitemap:generate` recompute every configured entry. Run a full build after changing an entry's class, URL logic, or modification page. Persisted URL data requires database storage proportional to the sitemap output.
 
-In queue mode, if neither the runtime cache nor a persisted snapshot exists yet, the package queues the initial build and returns HTTP 503 with `Retry-After`. In request mode, the first request builds the sitemap. Remove any competing route or legacy `public/sitemap.xml`.
+In queue mode, if neither the runtime cache nor a persisted snapshot exists yet, the package queues the initial build and returns HTTP 503 with `Retry-After`. Concurrent cold-cache requests share one restore; if another restore still holds the lock after five seconds, the request returns HTTP 503 with `Retry-After: 5` instead of starting another database restore. In request mode, the first request builds the sitemap. Remove any competing route or legacy `public/sitemap.xml`.
 
 ### Serving path
 
