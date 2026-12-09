@@ -5,21 +5,23 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Support;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Contracts\Cache\Repository;
-use Illuminate\Support\Facades\Cache;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
-/** The time of the last deployment, used as lastmod for content without its own modification date. */
+/**
+ * The time of the last deployment, used as lastmod for content without its own modification date.
+ * It is stored in the database so that losing the cache cannot move published dates.
+ */
 class DeploymentTimestamp
 {
-    private const string CACHE_KEY = 'sitemap:deployment_timestamp';
+    private const int ID = 1;
 
     /** Return the recorded timestamp, recording the current time if none exists yet. */
     public static function get(): CarbonImmutable
     {
-        $cache = self::cache();
-        $cache->add(self::CACHE_KEY, CarbonImmutable::now()->toIso8601String());
-        $timestamp = $cache->get(self::CACHE_KEY);
+        self::query()->insertOrIgnore(['id' => self::ID, 'deployed_at' => CarbonImmutable::now()->toIso8601String()]);
+        $timestamp = self::query()->useWritePdo()->where('id', self::ID)->value('deployed_at');
 
         if (! is_string($timestamp)) {
             throw new RuntimeException('The sitemap deployment timestamp could not be read.');
@@ -31,16 +33,13 @@ class DeploymentTimestamp
     public static function record(): CarbonImmutable
     {
         $timestamp = CarbonImmutable::now();
-
-        if (! self::cache()->forever(self::CACHE_KEY, $timestamp->toIso8601String())) {
-            throw new RuntimeException('Failed to store the sitemap deployment timestamp.');
-        }
+        self::query()->upsert(['id' => self::ID, 'deployed_at' => $timestamp->toIso8601String()], ['id'], ['deployed_at']);
 
         return $timestamp;
     }
 
-    private static function cache(): Repository
+    private static function query(): Builder
     {
-        return Cache::store(config('laravel-sitemap.cache_store'));
+        return DB::table('sitemap_deployments');
     }
 }

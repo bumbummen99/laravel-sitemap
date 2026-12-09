@@ -137,6 +137,25 @@ class SitemapSnapshotCache
     /** The published sitemap, or null before the first build. Warms the cache from the stored snapshot. */
     public function restore(): ?SitemapPublication
     {
+        return $this->restoreFromSnapshot(replaceOlderRevision: false);
+    }
+
+    /**
+     * Like restore(), but also replaces a cached publication older than the stored snapshot. A cache
+     * that was swapped for another endpoint, or restored from a backup, can hold an outdated pointer
+     * that warm reads cannot detect without the database.
+     */
+    public function reconcile(): ?SitemapPublication
+    {
+        $cached = $this->cached();
+
+        return $cached !== null && ! $this->isBehindSnapshot()
+            ? $cached
+            : $this->restoreFromSnapshot(replaceOlderRevision: true);
+    }
+
+    private function restoreFromSnapshot(bool $replaceOlderRevision): ?SitemapPublication
+    {
         // The lock only keeps concurrent cold readers from warming the same publication;
         // the snapshot revision orders warming against builds.
         $lock = $this->generationLock();
@@ -145,7 +164,7 @@ class SitemapSnapshotCache
         try {
             $cached = $this->cached();
 
-            if ($cached !== null) {
+            if ($cached !== null && ! ($replaceOlderRevision && $this->isBehindSnapshot())) {
                 return $cached;
             }
 
@@ -206,6 +225,14 @@ class SitemapSnapshotCache
         $this->discardPublication($previousPublicationId);
 
         return $publicationId;
+    }
+
+    /** Legacy values carry no revision and are served until the next build. */
+    private function isBehindSnapshot(): bool
+    {
+        $pointer = $this->storedPointer();
+
+        return $pointer !== null && $pointer['revision'] < ($this->snapshots->publishedRevision() ?? 0);
     }
 
     /** @phpstan-assert-if-true array<string, string> $value */

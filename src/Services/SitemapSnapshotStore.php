@@ -28,6 +28,14 @@ class SitemapSnapshotStore
         return (int) (SitemapSnapshot::query()->useWritePdo()->whereKey(SitemapSnapshot::ID)->value('full_version') ?? 0);
     }
 
+    /** The revision of the published snapshot, or null before the first build. */
+    public function publishedRevision(): ?int
+    {
+        $revision = SitemapSnapshot::query()->useWritePdo()->whereKey(SitemapSnapshot::ID)->value('revision');
+
+        return $revision === null ? null : (int) $revision;
+    }
+
     /**
      * @return array{revision: int, files: array<string, string>}|null The published revision and its
      *                                                                 XML files, or null before the first build.

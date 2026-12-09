@@ -76,7 +76,11 @@ composer lint
    cold read can never replace a newer build's pointer; the generation lock
    only keeps concurrent cold readers from warming twice. Warming and local
    installs are best-effort, so a cache or disk that rejects the XML does not
-   fail the read. In request mode, the controller checks for pending changes
+   fail the read. Warm reads cannot detect a cache swapped for one holding an
+   older pointer, so `sitemap:recover` calls `SitemapSnapshotCache::reconcile()`,
+   which compares the pointer revision with the snapshot and re-warms when it
+   is behind. Keep durable state, such as the deployment timestamp, in the
+   database: the cache may be flushed at any time. In request mode, the controller checks for pending changes
    and calls `SitemapGenerator::tryGenerate()` first, falling back to the last
    publication while another build runs or if the build fails.
 

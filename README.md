@@ -160,6 +160,8 @@ Each build stores its XML in the sitemap cache under a new, immutable key, then 
 2. When the pointer names a publication this server has not seen yet, it fetches the XML from the cache once and installs it locally. A new sitemap therefore reaches every server on its next request; no file needs to be cleared.
 3. When the cache is cold, the sitemap is restored from the database and the cache is warmed again. A cold read never replaces a newer publication.
 
+The cache holds no state that the database cannot rebuild, so it may be flushed, run without persistence or swapped for another endpoint at any time. If a swapped-in cache still holds an earlier publication, `sitemap:recover` notices that its revision is older than the database and republishes the current sitemap within one run.
+
 Local copies are written to a temporary directory and moved into place atomically, so concurrent requests and processes never see partial files. Each server keeps the two newest publications and deletes older ones. Disk usage is about twice the sitemap's size. Local copies are an optimization only. If the directory is not writable, the failure is reported and requests are served from the cache instead. Set `local_copy.path` to use another directory, or set `local_copy.enabled` to `false` to always read the XML from the cache. Leave `path` as `null` on Laravel Vapor, so that the copy is written to Vapor's writable `/tmp` storage at runtime.
 
 ### HTTP caching

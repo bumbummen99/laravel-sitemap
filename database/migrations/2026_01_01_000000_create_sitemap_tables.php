@@ -47,10 +47,16 @@ return new class extends Migration
             $table->unsignedBigInteger('full_version')->default(0);
             $table->unsignedBigInteger('revision')->default(0);
         });
+
+        Schema::create('sitemap_deployments', function (Blueprint $table): void {
+            $table->unsignedTinyInteger('id')->primary();
+            $table->string('deployed_at', 40);
+        });
     }
 
     public function down(): void
     {
+        Schema::dropIfExists('sitemap_deployments');
         Schema::dropIfExists('sitemap_snapshots');
         Schema::dropIfExists('sitemap_entry_result_candidates');
         Schema::dropIfExists('sitemap_entry_results');

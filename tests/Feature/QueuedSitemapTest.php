@@ -651,6 +651,56 @@ it('uses a single deployment timestamp for all entries rendered by a build', fun
     ]);
 });
 
+it('keeps the deployment timestamp when the cache is cleared', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    config(['laravel-sitemap.entries' => [SitemapTestEntry::class]]);
+    $this->travelTo(Carbon::parse('2026-01-02 UTC'));
+    $this->artisan('sitemap:set-deployment-timestamp')->assertSuccessful();
+
+    Cache::store('sitemap')->flush();
+    $this->travelTo(Carbon::parse('2026-01-05 UTC'));
+    SitemapChanges::requestFullRebuild();
+    Bus::dispatchNow(new GenerateSitemap);
+
+    $xml = new SimpleXMLElement($this->get('/sitemap.xml')->assertOk()->getContent());
+    expect(Carbon::parse((string) $xml->url[0]->lastmod)->utc()->toDateString())->toBe('2026-01-02');
+});
+
+it('replaces an outdated publication left by a cache swap during recovery', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $url = 'https://example.test/previous';
+    $entry = new CallbackSitemapEntry(function () use (&$url): string {
+        return $url;
+    });
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+    $cache = Cache::store('sitemap');
+
+    Bus::dispatchNow(new GenerateSitemap);
+    $previousPointer = $cache->get(SitemapSnapshotCache::CACHE_KEY);
+    $previousPayloadKey = 'sitemap:publication:'.$previousPointer['publication_id'];
+    $previousPayload = $cache->get($previousPayloadKey);
+
+    $url = 'https://example.test/current';
+    SitemapChanges::record([$entry->modificationPage()]);
+    Bus::dispatchNow(new GenerateSitemap);
+
+    // The replacement endpoint still holds the cache contents of an earlier publication.
+    $cache->flush();
+    $cache->forever(SitemapSnapshotCache::CACHE_KEY, $previousPointer);
+    $cache->forever($previousPayloadKey, $previousPayload);
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/previous', false);
+
+    Queue::fake([GenerateSitemap::class]);
+    $this->artisan('sitemap:recover')->assertSuccessful();
+
+    $this->get('/sitemap.xml')->assertOk()
+        ->assertSee('https://example.test/current', false)
+        ->assertDontSee('https://example.test/previous', false);
+    expect($cache->get($previousPayloadKey))->toBeNull();
+    Queue::assertNotPushed(GenerateSitemap::class);
+});
+
 it('refreshes entries according to the rebuild requested', function (bool $fullBuild): void {
     Queue::fake([GenerateSitemap::class]);
     $changedUrl = 'https://example.test/original';
