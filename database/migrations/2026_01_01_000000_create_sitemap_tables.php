@@ -45,6 +45,7 @@ return new class extends Migration
             $table->longText('entry_keys');
             $table->longText('render_options');
             $table->unsignedBigInteger('full_version')->default(0);
+            $table->unsignedBigInteger('revision')->default(0);
         });
     }
 

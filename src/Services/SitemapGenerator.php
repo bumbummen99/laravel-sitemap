@@ -58,69 +58,76 @@ class SitemapGenerator
                 $rebuild->full_version,
                 $changedResults,
             );
+            $publicationId = $this->cache->stagePublication($files);
 
             $connection = $this->database->connection();
+            $previousPublicationId = null;
 
-            return $connection->transaction(function () use ($connection, $rebuild, $entryKeys, $options, $changedResults, $files): ?array {
-                $current = SitemapRebuild::lockCurrent($connection);
-
-                if ($current->requested_version !== $rebuild->requested_version) {
-                    $this->snapshots->discardCandidateResults($connection, $rebuild->requested_version);
-
-                    return null;
-                }
-
-                $this->snapshots->commitBuild(
+            try {
+                $published = $connection->transaction(function () use (
                     $connection,
+                    $rebuild,
                     $entryKeys,
                     $options,
-                    $rebuild->full_version,
                     $changedResults,
-                );
-                $this->cache->publish($files);
-                $current->complete();
-                $this->snapshots->discardCandidateResults($connection, $rebuild->requested_version);
+                    $files,
+                    $publicationId,
+                    &$previousPublicationId,
+                ): ?array {
+                    $current = SitemapRebuild::lockCurrent($connection);
 
-                return $files;
-            });
+                    if ($current->requested_version !== $rebuild->requested_version) {
+                        $this->snapshots->discardCandidateResults($connection, $rebuild->requested_version);
+
+                        return null;
+                    }
+
+                    $revision = $this->snapshots->commitBuild(
+                        $connection,
+                        $entryKeys,
+                        $options,
+                        $rebuild->full_version,
+                        $changedResults,
+                    );
+                    $previousPublicationId = $this->cache->activatePublication($revision, $publicationId);
+                    $current->complete();
+                    $this->snapshots->discardCandidateResults($connection, $rebuild->requested_version);
+
+                    return $files;
+                });
+            } catch (Throwable $exception) {
+                $this->cache->discardPublication($publicationId);
+
+                throw $exception;
+            }
+
+            if ($published === null) {
+                $this->cache->discardPublication($publicationId);
+            } else {
+                $this->cache->discardPublication($previousPublicationId);
+            }
+
+            return $published;
         });
     }
 
     /**
-     * Bring the sitemap up to date before serving it. While another build runs, or if this one
-     * fails, serve the last published sitemap; the change stays pending for the next attempt.
+     * Like generate(), but a running build or a failure leaves the published sitemap in place;
+     * the change stays pending for the next attempt.
      *
-     * @return array<string, string>|null XML files keyed by filename, or null before the first build.
+     * @return array<string, string>|null The new XML files, or null when nothing was published.
      */
-    public function generateIfStale(): ?array
+    public function tryGenerate(): ?array
     {
-        $cached = $this->cache->cached();
-
         try {
-            $hasPendingRequest = SitemapRebuild::hasPendingRequest();
-        } catch (Throwable $exception) {
-            report($exception);
-
-            return $cached;
-        }
-
-        if (! $hasPendingRequest && $cached !== null) {
-            return $cached;
-        }
-
-        try {
-            $files = $this->generate();
-
-            if ($files !== null) {
-                return $files;
-            }
+            return $this->generate();
         } catch (LockTimeoutException) {
-            // Another request is already rebuilding.
+            // Another process is already rebuilding.
         } catch (Throwable $exception) {
             report($exception);
         }
 
-        return $this->cache->cached() ?? $this->cache->restore();
+        return null;
     }
 
     /**

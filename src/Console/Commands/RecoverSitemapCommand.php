@@ -19,16 +19,16 @@ class RecoverSitemapCommand extends Command
 
     public function handle(SitemapSnapshotCache $snapshotCache, SitemapGenerator $generator): int
     {
-        if (GenerationMode::fromConfiguration() === GenerationMode::Request) {
-            $generator->generateIfStale();
-
-            return self::SUCCESS;
-        }
-
         $pending = SitemapRebuild::hasPendingRequest();
         $publication = $snapshotCache->cached() ?? $snapshotCache->restore();
 
-        if ($pending || $publication === null) {
+        if (! $pending && $publication !== null) {
+            return self::SUCCESS;
+        }
+
+        if (GenerationMode::fromConfiguration() === GenerationMode::Request) {
+            $generator->tryGenerate();
+        } else {
             GenerateSitemap::dispatch();
         }
 

@@ -39,9 +39,11 @@ Use this skill when a Laravel application needs to integrate the Laravel Sitemap
 - After deployment run `sitemap:set-deployment-timestamp` and `sitemap:generate`.
 - Schedule `sitemap:recover` every minute. In queue mode keep queue workers and the scheduler running.
 - The sitemap cache store must accept the whole sitemap XML as one value. On Laravel Vapor, do not use the DynamoDB cache (400 KB item limit); use Redis or the `database` cache store.
+- Each web server or container keeps a local copy of the active sitemap (`local_copy`, default `storage/framework/sitemap`). Warm requests read only a small cache pointer plus a local file. A new publication is fetched from the cache once per server, with no manual invalidation. Keep `local_copy.path` `null` on Vapor so it resolves to `/tmp` storage at runtime. Set `local_copy.enabled` to `false` only if local disk must not be used. A non-writable directory is reported, and requests fall back to the cache.
 - Share the configured lock-capable cache, default lock-capable cache, and default database among processes. Read page revisions and dynamic entry queries from the primary database, not a lagging replica.
 - Tracked changes recompute only entries associated with their modification page. `sitemap:generate` or `SitemapChanges::requestFullRebuild()` forces all entries to refresh.
 - Generated entry results and the published manifest are durable in the database. A cold runtime cache restores the previous sitemap without querying application models. In request mode, a warm cached sitemap is still served if checking for pending changes fails; the exception is reported. In queue mode, HTTP 503 is returned only before the first successful build.
+- Sitemap responses send `Cache-Control: public` with a content `ETag` and answer matching `If-None-Match` requests with `304`. Tune `http_cache.max_age`, `stale_while_revalidate` and `stale_if_error` (seconds; defaults 60, 60 and 86400). Normally clients see a new publication within `max_age + stale_while_revalidate`; during origin errors caches may serve the old one for up to `max_age + stale_if_error`, so lower all three to bound staleness. Put a CDN or reverse proxy in front of the sitemap routes for heavy bot traffic. The 503 and 404 responses send `no-store`.
 
 ## Rules, References, and Templates
 

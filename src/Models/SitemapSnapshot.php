@@ -10,12 +10,13 @@ use SkyRaptor\LaravelSitemap\Services\SitemapRenderOptions;
 
 /**
  * The published sitemap manifest: which entries it contains, how they are laid out,
- * and the full-rebuild revision its entries were rendered for.
+ * the full-rebuild revision its entries were rendered for, and a counter advanced by every build.
  *
  * @property int $id
  * @property string $entry_keys
  * @property string $render_options
  * @property int $full_version
+ * @property int $revision
  */
 class SitemapSnapshot extends Model
 {
@@ -25,19 +26,20 @@ class SitemapSnapshot extends Model
 
     public $timestamps = false;
 
-    protected $casts = ['full_version' => 'integer'];
+    protected $casts = ['full_version' => 'integer', 'revision' => 'integer'];
 
     /**
      * @param  list<string>  $entryKeys
-     * @return array{id: int, entry_keys: string, render_options: string, full_version: int}
+     * @return array{id: int, entry_keys: string, render_options: string, full_version: int, revision: int}
      */
-    public static function row(array $entryKeys, SitemapRenderOptions $options, int $fullVersion): array
+    public static function row(array $entryKeys, SitemapRenderOptions $options, int $fullVersion, int $revision): array
     {
         return [
             'id' => self::ID,
             'entry_keys' => json_encode($entryKeys, JSON_THROW_ON_ERROR),
             'render_options' => json_encode($options->toSnapshot(), JSON_THROW_ON_ERROR),
             'full_version' => $fullVersion,
+            'revision' => $revision,
         ];
     }
 

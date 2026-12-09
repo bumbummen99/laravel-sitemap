@@ -51,26 +51,34 @@ composer lint
    using Spatie's tag view and returns an immutable `RenderedEntry`. The
    `SitemapEntryResult` and `SitemapSnapshot` models own how fragments and the
    manifest are encoded and parsed.
-3. **Commit and publish the snapshot.** The generator assembles the XML before
-   starting the publication transaction, so a rendering failure leaves the
-   previous snapshot intact. Under the rebuild-state lock,
+3. **Commit and publish the snapshot.** The generator assembles and stages the
+   XML payload in cache before starting the publication transaction, so a
+   rendering or payload-cache failure leaves the previous snapshot intact.
+   Under the rebuild-state lock,
    `SitemapSnapshotStore` saves changed URL fragments and a manifest containing
-   entry order, render options, and the full-rebuild revision. The same
-   transaction publishes the XML to cache and marks the request complete. A
-   newer request recorded during rendering prevents the stale build from
-   committing or publishing; the previous publication remains available while
-   the newer request stays pending. Candidate fragments are staged separately,
-   so a cache write failure rolls back publication without losing the rendered
-   work; a retry can reuse those fragments.
-4. **Serve the publication.** Warm reads need no database connection. On a cache
+   entry order, render options, the full-rebuild revision, and a snapshot
+   revision that every build advances. The same transaction switches a small
+   cache pointer (`{revision, publication_id}`) to the staged XML and marks the
+   request complete. A newer request recorded during rendering prevents the
+   stale build from committing or publishing; the previous publication remains
+   available while the newer request stays pending. Candidate fragments are
+   staged separately, so a pointer-write failure rolls back publication without
+   losing the rendered work; a retry can reuse those fragments.
+4. **Serve the publication.** `SitemapReader` resolves a requested file through
+   three tiers. A warm read fetches only the cache pointer and reads the file
+   from `LocalSitemapCopy`, this server's copy of immutable publications keyed by
+   publication ID. A server that has not seen the publication fetches the
+   payload once and installs it by renaming a complete staging directory, so
+   readers never see partial files and no file locks are needed. On a cache
    miss, `SitemapSnapshotCache` rechecks the cache before asking the snapshot
-   store to restore the XML without querying application models. It can serve
-   the committed XML during a build but only warms the cache if it holds the
-   generation lock. Warming is best-effort, so a cache that rejects the XML
-   does not fail the read. In request mode, the controller instead asks
-   `SitemapGenerator::generateIfStale()` to build pending changes first,
-   falling back to the last publication while another build runs or if the
-   build fails.
+   store to restore the XML without querying application models. It warms the
+   cache only while the snapshot is locked at the revision it restored, so a
+   cold read can never replace a newer build's pointer; the generation lock
+   only keeps concurrent cold readers from warming twice. Warming and local
+   installs are best-effort, so a cache or disk that rejects the XML does not
+   fail the read. In request mode, the controller checks for pending changes
+   and calls `SitemapGenerator::tryGenerate()` first, falling back to the last
+   publication while another build runs or if the build fails.
 
 The build only needs the `SitemapEntry` contract. Sources that also track
 model, settings, or media changes implement `TrackedSitemapEntry`; the
@@ -96,7 +104,8 @@ composer test
 CI runs lint and type coverage once on PHP 8.5 and Laravel 13 with Pest 5
 and type-coverage plugin 5.0.1 or newer, which includes the cache-locking fix.
 PHPStan and the test suite still run across the full compatibility matrix.
-The type-coverage threshold remains 100%.
+The type-coverage threshold remains 100%. A separate MySQL 8 job runs the full
+test suite serially against Laravel 13.
 
 Test rendering rules directly with entry objects, without running the
 queue or loading sitemap tables. For lifecycle tests, assert publication through

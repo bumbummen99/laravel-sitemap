@@ -128,7 +128,7 @@ it('builds directly from the generate and recover commands', function (): void {
     $setUrl = useCallbackEntry('https://example.test/previous');
 
     $this->artisan('sitemap:generate')->expectsOutput('Sitemap generated.')->assertSuccessful();
-    expect(Cache::store('sitemap')->get(SitemapSnapshotCache::CACHE_KEY)['sitemap.xml'])
+    expect(app(SitemapSnapshotCache::class)->cached()?->files['sitemap.xml'])
         ->toContain('https://example.test/previous');
 
     $setUrl('https://example.test/current');
@@ -136,7 +136,7 @@ it('builds directly from the generate and recover commands', function (): void {
     $this->artisan('sitemap:recover')->assertSuccessful();
 
     expect(SitemapRebuild::hasPendingRequest())->toBeFalse()
-        ->and(Cache::store('sitemap')->get(SitemapSnapshotCache::CACHE_KEY)['sitemap.xml'])
+        ->and(app(SitemapSnapshotCache::class)->cached()?->files['sitemap.xml'])
         ->toContain('https://example.test/current');
     Queue::assertNothingPushed();
 });

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Services;
 
+use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
 use SkyRaptor\LaravelSitemap\Models\SitemapEntryResult;
@@ -27,7 +28,10 @@ class SitemapSnapshotStore
         return (int) (SitemapSnapshot::query()->useWritePdo()->whereKey(SitemapSnapshot::ID)->value('full_version') ?? 0);
     }
 
-    /** @return array<string, string>|null XML files keyed by filename, or null before the first build. */
+    /**
+     * @return array{revision: int, files: array<string, string>}|null The published revision and its
+     *                                                                 XML files, or null before the first build.
+     */
     public function restorePublishedFiles(): ?array
     {
         $connection = $this->database->connection();
@@ -36,12 +40,31 @@ class SitemapSnapshotStore
             $snapshot = $this->lockSnapshot($connection);
 
             return $snapshot === null ? null : [
+                'revision' => $snapshot->revision,
                 'entries' => SitemapEntryResult::renderedInOrder($snapshot->entryKeys(), $connection->getNameWithReadWriteType()),
                 'options' => $snapshot->renderOptions(),
             ];
         });
 
-        return $published === null ? null : $this->renderer->assemble($published['entries'], $published['options']);
+        return $published === null ? null : [
+            'revision' => $published['revision'],
+            'files' => $this->renderer->assemble($published['entries'], $published['options']),
+        ];
+    }
+
+    /**
+     * Run the callback while the snapshot is locked at the given revision, so no build can commit
+     * in the meantime. Builds hold the same lock while they publish.
+     *
+     * @param  Closure(): bool  $callback
+     */
+    public function whileRevisionIsCurrent(int $revision, Closure $callback): bool
+    {
+        $connection = $this->database->connection();
+
+        return $connection->transaction(
+            fn (): bool => $this->lockSnapshot($connection)?->revision === $revision && $callback(),
+        );
     }
 
     /**
@@ -113,6 +136,7 @@ class SitemapSnapshotStore
      *
      * @param  list<string>  $entryKeys
      * @param  list<EntryResultRow>  $changedResults
+     * @return int The committed snapshot revision.
      */
     public function commitBuild(
         Connection $connection,
@@ -120,9 +144,10 @@ class SitemapSnapshotStore
         SitemapRenderOptions $options,
         int $fullVersion,
         array $changedResults,
-    ): void {
+    ): int {
         $published = $this->lockSnapshot($connection);
-        $snapshot = SitemapSnapshot::row($entryKeys, $options, $fullVersion);
+        $revision = ($published->revision ?? 0) + 1;
+        $snapshot = SitemapSnapshot::row($entryKeys, $options, $fullVersion, $revision);
 
         foreach (array_chunk($changedResults, self::RESULT_WRITE_BATCH_SIZE) as $batch) {
             $connection->table('sitemap_entry_results')->upsert(
@@ -139,8 +164,10 @@ class SitemapSnapshotStore
         $connection->table('sitemap_snapshots')->upsert(
             [$snapshot],
             ['id'],
-            ['entry_keys', 'render_options', 'full_version'],
+            ['entry_keys', 'render_options', 'full_version', 'revision'],
         );
+
+        return $revision;
     }
 
     public function discardCandidateResults(Connection $connection, int $requestedVersion): void

@@ -380,6 +380,7 @@ it('warms the runtime cache during recovery without queuing a rebuild', function
 })->with([
     'cache miss' => [null],
     'invalid cached publication' => [42],
+    'publication with a missing payload' => [['publication_id' => str_repeat('a', 32)]],
     'invalid cached root' => [['sitemap.xml' => ['invalid']]],
     'invalid cached child' => [['sitemap.xml' => '<outdated/>', 'sitemap_0.xml' => 42]],
 ]);
@@ -570,7 +571,7 @@ it('serves the stored sitemap on a cold read when the cache rejects it', functio
     Cache::store('sitemap')->forget(SitemapSnapshotCache::CACHE_KEY);
 
     Event::listen(WritingKey::class, static function (WritingKey $event): void {
-        if ($event->storeName === 'sitemap' && $event->key === SitemapSnapshotCache::CACHE_KEY) {
+        if ($event->storeName === 'sitemap' && $event->key !== SitemapSnapshotCache::CACHE_KEY) {
             throw new RuntimeException('The item is too large for the cache.');
         }
     });
@@ -1015,9 +1016,9 @@ it('does not let a build with an expired lock overwrite a newer publication', fu
     SitemapChanges::record([$entry->modificationPage()]);
     Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
 
-    $publication = Cache::store('sitemap')->get(SitemapSnapshotCache::CACHE_KEY);
+    $publication = app(SitemapSnapshotCache::class)->cached();
 
-    expect($publication['sitemap.xml'])
+    expect($publication?->files['sitemap.xml'])
         ->toContain('https://example.test/current')
         ->not->toContain('https://example.test/previous')
         ->and(SitemapRebuild::hasPendingRequest())->toBeFalse();
@@ -1062,8 +1063,40 @@ it('publishes the snapshot before a later change can supersede it', function ():
 
     Cache::store('sitemap')->forget(SitemapSnapshotCache::CACHE_KEY);
 
-    expect(app(SitemapSnapshotCache::class)->restore()['sitemap.xml'])
+    expect(app(SitemapSnapshotCache::class)->restore()?->files['sitemap.xml'])
         ->toContain('https://example.test/current');
+});
+
+it('stages the sitemap payload outside the database publication transaction', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $payloadWasStaged = false;
+    $pointerWasActivated = false;
+
+    Event::listen(WritingKey::class, function (WritingKey $event) use (&$payloadWasStaged, &$pointerWasActivated): void {
+        if ($event->storeName !== 'sitemap') {
+            return;
+        }
+
+        if ($event->key === SitemapSnapshotCache::CACHE_KEY) {
+            expect(DB::transactionLevel())->toBeGreaterThan(0)
+                ->and($event->value)->toHaveKeys(['revision', 'publication_id']);
+            $pointerWasActivated = true;
+
+            return;
+        }
+
+        expect(DB::transactionLevel())->toBe(0);
+        $payloadWasStaged = true;
+    });
+
+    try {
+        Bus::dispatchNow(new GenerateSitemap);
+    } finally {
+        Event::forget(WritingKey::class);
+    }
+
+    expect($payloadWasStaged)->toBeTrue()
+        ->and($pointerWasActivated)->toBeTrue();
 });
 
 it('uses a custom model query on cold start and allows deployment opt-in', function (): void {

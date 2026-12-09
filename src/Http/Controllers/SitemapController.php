@@ -4,68 +4,107 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Http\Controllers;
 
+use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use SkyRaptor\LaravelSitemap\Enums\GenerationMode;
+use SkyRaptor\LaravelSitemap\Http\SitemapCachePolicy;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Models\SitemapRebuild;
+use SkyRaptor\LaravelSitemap\Services\PublishedFile;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
-use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
+use SkyRaptor\LaravelSitemap\Services\SitemapReader;
+use Throwable;
 
 class SitemapController
 {
     public function __construct(
-        private readonly SitemapSnapshotCache $snapshotCache,
+        private readonly SitemapReader $reader,
         private readonly SitemapGenerator $generator,
     ) {}
 
-    public function __invoke(): Response
+    public function __invoke(Request $request): Response
     {
-        return $this->serve('sitemap.xml');
+        return $this->serve($request, 'sitemap.xml');
     }
 
-    public function chunk(string $index): Response
+    public function chunk(Request $request, string $index): Response
     {
-        return $this->serve("sitemap_{$index}.xml");
+        return $this->serve($request, "sitemap_{$index}.xml");
     }
 
-    private function serve(string $path): Response
+    private function serve(Request $request, string $filename): Response
     {
-        $sitemaps = GenerationMode::fromConfiguration() === GenerationMode::Request
-            ? $this->generator->generateIfStale()
-            : $this->publishedOrQueued();
+        $cachePolicy = SitemapCachePolicy::fromConfiguration();
+        $file = GenerationMode::fromConfiguration() === GenerationMode::Request
+            ? $this->generatedIfStale($filename)
+            : $this->publishedOrQueued($filename);
 
-        if ($sitemaps === null) {
-            return response('Sitemap is temporarily unavailable.', Response::HTTP_SERVICE_UNAVAILABLE)
-                ->header('Retry-After', '60');
+        if ($file === null) {
+            return $cachePolicy->uncacheable(
+                response('Sitemap is temporarily unavailable.', Response::HTTP_SERVICE_UNAVAILABLE)
+                    ->header('Retry-After', '60'),
+            );
         }
 
-        if (! isset($sitemaps[$path])) {
-            return response('', Response::HTTP_NOT_FOUND);
+        if ($file->xml === null) {
+            return $cachePolicy->uncacheable(response('', Response::HTTP_NOT_FOUND));
         }
 
-        return response($sitemaps[$path], Response::HTTP_OK, ['Content-Type' => 'application/xml']);
+        return $cachePolicy->published(
+            response($file->xml, Response::HTTP_OK, ['Content-Type' => 'application/xml']),
+            $file->xml,
+            $request,
+        );
     }
 
     /**
      * Serve the published sitemap; warm reads need no database. On a cache miss, also queue
      * a rebuild if there is no sitemap yet or pending work.
-     *
-     * @return array<string, string>|null
      */
-    private function publishedOrQueued(): ?array
+    private function publishedOrQueued(string $filename): ?PublishedFile
     {
-        $sitemaps = $this->snapshotCache->cached();
+        $file = $this->reader->cached($filename);
 
-        if ($sitemaps !== null) {
-            return $sitemaps;
+        if ($file !== null) {
+            return $file;
         }
 
-        $sitemaps = $this->snapshotCache->restore();
+        $file = $this->reader->restored($filename);
 
-        if ($sitemaps === null || SitemapRebuild::hasPendingRequest()) {
+        if ($file === null || SitemapRebuild::hasPendingRequest()) {
             GenerateSitemap::dispatch()->afterCommit();
         }
 
-        return $sitemaps;
+        return $file;
+    }
+
+    /**
+     * Bring the sitemap up to date before serving it. While another build runs, or if this one
+     * fails, serve the last published sitemap.
+     */
+    private function generatedIfStale(string $filename): ?PublishedFile
+    {
+        if (! $this->hasPendingRequest()) {
+            $file = $this->reader->published($filename);
+
+            if ($file !== null) {
+                return $file;
+            }
+        }
+
+        $files = $this->generator->tryGenerate();
+
+        return $files !== null ? PublishedFile::from($files, $filename) : $this->reader->published($filename);
+    }
+
+    private function hasPendingRequest(): bool
+    {
+        try {
+            return SitemapRebuild::hasPendingRequest();
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return false;
+        }
     }
 }

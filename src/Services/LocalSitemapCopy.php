@@ -1,0 +1,181 @@
+<?php
+
+declare(strict_types=1);
+
+namespace SkyRaptor\LaravelSitemap\Services;
+
+use LogicException;
+use RuntimeException;
+use Throwable;
+
+/**
+ * @internal A per-server copy of published sitemaps, so warm reads fetch only the small cache
+ * pointer. Publications are immutable and installed atomically, so no file locking is needed.
+ */
+class LocalSitemapCopy
+{
+    private const string FILENAME_PATTERN = '/\Asitemap(_\d+)?\.xml\z/';
+
+    private const string PUBLICATION_PATTERN = '/\A[a-f0-9]{32}\z/';
+
+    private const int RETAINED_PUBLICATIONS = 2;
+
+    private const int ABANDONED_STAGING_SECONDS = 3600;
+
+    /** @return PublishedFile|null The file, or null when the publication is not installed on this server. */
+    public function read(string $publicationId, string $filename): ?PublishedFile
+    {
+        $directory = $this->publicationDirectory($publicationId);
+
+        if ($directory === null) {
+            return null;
+        }
+
+        if (preg_match(self::FILENAME_PATTERN, $filename) === 1) {
+            $xml = @file_get_contents($directory.DIRECTORY_SEPARATOR.$filename);
+
+            if ($xml !== false) {
+                return new PublishedFile($xml);
+            }
+        }
+
+        clearstatcache(true, $directory);
+
+        return is_dir($directory) ? new PublishedFile(null) : null;
+    }
+
+    /**
+     * Best effort: serving never depends on the local copy.
+     *
+     * @param  array<string, string>  $files
+     */
+    public function install(string $publicationId, array $files): void
+    {
+        $directory = $this->publicationDirectory($publicationId);
+
+        if ($directory === null) {
+            return;
+        }
+
+        try {
+            clearstatcache(true, $directory);
+
+            if (is_dir($directory)) {
+                return;
+            }
+
+            $root = dirname($directory);
+
+            if (! is_dir($root) && ! @mkdir($root, 0755, true) && ! is_dir($root)) {
+                throw new RuntimeException("Unable to create the local sitemap directory [{$root}].");
+            }
+
+            $staging = $root.DIRECTORY_SEPARATOR.'.staging-'.bin2hex(random_bytes(8));
+
+            try {
+                $this->writeFiles($staging, $files);
+
+                // Readers only ever see complete publications because the directory appears at once.
+                if (! @rename($staging, $directory) && ! is_dir($directory)) {
+                    throw new RuntimeException("Unable to install the local sitemap copy [{$directory}].");
+                }
+            } finally {
+                $this->deleteDirectory($staging);
+            }
+
+            $this->prune($root, $directory);
+        } catch (Throwable $exception) {
+            report($exception);
+        }
+    }
+
+    /** @param array<string, string> $files */
+    private function writeFiles(string $directory, array $files): void
+    {
+        if (! @mkdir($directory, 0755)) {
+            throw new RuntimeException("Unable to create the local sitemap directory [{$directory}].");
+        }
+
+        foreach ($files as $filename => $xml) {
+            if (preg_match(self::FILENAME_PATTERN, $filename) !== 1) {
+                throw new RuntimeException('Refusing to store a sitemap file with an unexpected name.');
+            }
+
+            if (@file_put_contents($directory.DIRECTORY_SEPARATOR.$filename, $xml) !== strlen($xml)) {
+                throw new RuntimeException("Unable to write the local sitemap file [{$filename}].");
+            }
+        }
+    }
+
+    /** Keep the newest publications for readers that loaded the previous pointer; remove the rest. */
+    private function prune(string $root, string $installed): void
+    {
+        $publications = [];
+
+        foreach (scandir($root) ?: [] as $name) {
+            $path = $root.DIRECTORY_SEPARATOR.$name;
+
+            if (preg_match(self::PUBLICATION_PATTERN, $name) === 1) {
+                $publications[$path] = $path === $installed ? PHP_INT_MAX : (int) @filemtime($path);
+            } elseif (str_starts_with($name, '.staging-') && (int) @filemtime($path) < time() - self::ABANDONED_STAGING_SECONDS) {
+                $this->deleteDirectory($path);
+            }
+        }
+
+        arsort($publications);
+
+        foreach (array_slice(array_keys($publications), self::RETAINED_PUBLICATIONS) as $path) {
+            $this->deleteDirectory($path);
+        }
+    }
+
+    private function deleteDirectory(string $directory): void
+    {
+        if (! is_dir($directory)) {
+            return;
+        }
+
+        // Another process may still read these files; on Windows that blocks deletion until a later prune.
+        foreach (scandir($directory) ?: [] as $name) {
+            if ($name !== '.' && $name !== '..') {
+                @unlink($directory.DIRECTORY_SEPARATOR.$name);
+            }
+        }
+
+        @rmdir($directory);
+    }
+
+    private function publicationDirectory(string $publicationId): ?string
+    {
+        $root = $this->root();
+
+        if ($root === null || preg_match(self::PUBLICATION_PATTERN, $publicationId) !== 1) {
+            return null;
+        }
+
+        return $root.DIRECTORY_SEPARATOR.$publicationId;
+    }
+
+    private function root(): ?string
+    {
+        $configuration = config('laravel-sitemap.local_copy');
+
+        if (! is_array($configuration) || ! is_bool($configuration['enabled'] ?? null)) {
+            throw new LogicException('Configure laravel-sitemap.local_copy.enabled as a boolean.');
+        }
+
+        if (! $configuration['enabled']) {
+            return null;
+        }
+
+        $path = $configuration['path'] ?? null;
+
+        if ($path !== null && (! is_string($path) || $path === '')) {
+            throw new LogicException('Configure laravel-sitemap.local_copy.path as a directory path or null.');
+        }
+
+        // Resolve the default at runtime so a cached configuration cannot pin the build machine's
+        // storage path; Vapor, for example, moves storage to /tmp while the application boots.
+        return rtrim($path ?? storage_path('framework'.DIRECTORY_SEPARATOR.'sitemap'), '/\\');
+    }
+}
