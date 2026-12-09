@@ -97,6 +97,38 @@ it('debounces a burst of changes into one delayed build', function (int $debounc
         ->and($job->uniqueFor())->toBeGreaterThan($debounce);
 })->with([10, 0]);
 
+it('skips a queued build while another build is running', function (): void {
+    Exceptions::fake();
+    Queue::fake([GenerateSitemap::class]);
+    SitemapChanges::record(['test']);
+    $lock = Cache::store('sitemap')->lock(SitemapSnapshotCache::LOCK_KEY, SitemapSnapshotCache::LOCK_TTL_SECONDS);
+    expect($lock->get())->toBeTrue();
+
+    $job = (new GenerateSitemap)->withFakeQueueInteractions();
+    $job->handle(app(SitemapGenerator::class));
+
+    $job->assertNotReleased();
+    Exceptions::assertNothingReported();
+    expect(SitemapChange::hasPending())->toBeTrue();
+
+    $lock->release();
+    Bus::dispatchNow(new GenerateSitemap);
+    expect(SitemapChange::hasPending())->toBeFalse();
+});
+
+it('does not republish a sitemap when a queued job has no pending work', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+
+    Bus::dispatchNow(new GenerateSitemap);
+
+    $revision = (int) DB::table('sitemap_snapshots')->value('revision');
+
+    Bus::dispatchNow(new GenerateSitemap);
+
+    expect(DB::table('sitemap_snapshots')->value('revision'))->toBe($revision)
+        ->and(SitemapChange::hasPending())->toBeFalse();
+});
+
 it('rejects an invalid debounce', function (): void {
     config(['laravel-sitemap.generation' => 'queue', 'laravel-sitemap.debounce' => -1]);
 
@@ -789,6 +821,7 @@ it('prunes persisted results when an entry is removed from configuration', funct
     expect(DB::table('sitemap_entry_results')->count())->toBe(2);
 
     config(['laravel-sitemap.entries' => [SitemapTestEntry::class]]);
+    SitemapChanges::requestFullRebuild();
     Bus::dispatchNow(new GenerateSitemap);
 
     expect(DB::table('sitemap_entry_results')->count())->toBe(1);

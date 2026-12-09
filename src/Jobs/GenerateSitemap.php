@@ -39,8 +39,11 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
     public function handle(SitemapGenerator $generator): void
     {
-        // A build consumes a bounded number of changes, so keep going until the backlog is gone.
-        if ($generator->generate() !== null && SitemapChange::hasPending()) {
+        if (! $generator->tryGeneratePending()) {
+            return;
+        }
+
+        if (SitemapChange::hasPending()) {
             self::dispatch();
         }
     }

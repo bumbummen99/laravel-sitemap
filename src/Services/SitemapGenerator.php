@@ -41,105 +41,39 @@ class SitemapGenerator
             throw new LogicException('Generate the sitemap outside a database transaction.');
         }
 
-        return $this->cache->generationLock()->block(1, function () use ($connection): ?SitemapFiles {
-            // Capture changes before reading page versions: later ones stay pending for the next build.
-            $changes = SitemapChange::capture();
-            $revision = $this->snapshots->publishedRevision();
-            $fullVersion = $this->snapshots->publishedFullVersion() + ($changes->full ? 1 : 0);
-            $options = SitemapRenderOptions::fromConfiguration();
-            $entries = $this->entriesByKey($this->sitemap->entries());
-            $renderAll = $changes->full || $revision === null;
-            $entryKeys = array_keys($entries);
-            $candidateResults = $this->snapshots->candidateResultsFor($changes->capture(), $fullVersion, $entryKeys);
-            $changedResults = $this->renderOutdatedEntries($entries, $renderAll, $candidateResults);
-            $files = $this->renderer->assemble(
-                SitemapEntryResult::renderedInOrder($entryKeys, $connection->getNameWithReadWriteType(), $changedResults),
-                $options,
-            );
-            $changedResults = $this->snapshots->persistEntryData($connection, $changedResults);
-            $staged = $connection->transaction(function () use ($connection, $changes, $revision, $fullVersion, $changedResults): bool {
-                if (! $this->lockBuild($connection, $revision)) {
-                    return false;
-                }
+        return $this->cache->generationLock()->block(1, fn (): ?SitemapFiles => $this->generateLocked($connection));
+    }
 
-                $this->snapshots->stageCandidateResults($connection, $changes->capture(), $fullVersion, $changedResults);
+    /**
+     * Generate pending work for a queued job without waiting for another build.
+     *
+     * @return bool False only when another process currently holds the generation lock.
+     */
+    public function tryGeneratePending(): bool
+    {
+        $connection = $this->database->connection();
 
+        if ($connection->transactionLevel() !== 0) {
+            throw new LogicException('Generate the sitemap outside a database transaction.');
+        }
+
+        $lock = $this->cache->generationLock();
+
+        if (! $lock->get()) {
+            return false;
+        }
+
+        try {
+            if (! SitemapChange::hasPending() && $this->snapshots->publishedRevision() !== null) {
                 return true;
-            });
-
-            if (! $staged) {
-                return null;
             }
 
-            $publicationId = $this->cache->stagePublication($files);
+            $this->generateLocked($connection);
 
-            try {
-                $published = $connection->transaction(function () use (
-                    $connection,
-                    $changes,
-                    $revision,
-                    $fullVersion,
-                    $entryKeys,
-                    $options,
-                    $changedResults,
-                    $files,
-                ): ?array {
-                    if (! $this->lockBuild($connection, $revision)) {
-                        return null;
-                    }
-
-                    $revision = $this->snapshots->commitBuild(
-                        $connection,
-                        $entryKeys,
-                        $options,
-                        $fullVersion,
-                        $changedResults,
-                    );
-                    // Consumes only the captured changes, so changes recorded meanwhile stay pending.
-                    $changes->consume($connection);
-                    $this->snapshots->discardCandidateResults($connection);
-
-                    return ['revision' => $revision, 'files' => $files];
-                });
-            } catch (Throwable $exception) {
-                $this->cache->discardPublication($publicationId);
-
-                throw $exception;
-            }
-
-            if ($published === null) {
-                $this->cache->discardPublication($publicationId);
-
-                return null;
-            }
-
-            $previousPublicationId = null;
-
-            try {
-                $activated = $this->snapshots->whileRevisionIsCurrent(
-                    $published['revision'],
-                    function () use ($published, $publicationId, &$previousPublicationId): bool {
-                        $previousPublicationId = $this->cache->activatePublication($published['revision'], $publicationId);
-
-                        return true;
-                    },
-                );
-            } catch (Throwable $exception) {
-                $this->cache->discardPublication($publicationId);
-
-                throw $exception;
-            }
-
-            if (! $activated) {
-                $this->cache->discardPublication($publicationId);
-
-                return null;
-            }
-
-            $this->cache->discardPublication($previousPublicationId);
-
-            return $published['files'];
-        });
+            return true;
+        } finally {
+            $lock->release();
+        }
     }
 
     /** Lock the request row; false when another build published since this one started. */
@@ -166,6 +100,108 @@ class SitemapGenerator
         } finally {
             $lock->release();
         }
+    }
+
+    /** Render stale entries, then commit and publish the sitemap while the generation lock is held. */
+    private function generateLocked(Connection $connection): ?SitemapFiles
+    {
+        // Capture changes before reading page versions: later ones stay pending for the next build.
+        $changes = SitemapChange::capture();
+        $revision = $this->snapshots->publishedRevision();
+        $fullVersion = $this->snapshots->publishedFullVersion() + ($changes->full ? 1 : 0);
+        $options = SitemapRenderOptions::fromConfiguration();
+        $entries = $this->entriesByKey($this->sitemap->entries());
+        $renderAll = $changes->full || $revision === null;
+        $entryKeys = array_keys($entries);
+        $candidateResults = $this->snapshots->candidateResultsFor($changes->capture(), $fullVersion, $entryKeys);
+        $changedResults = $this->renderOutdatedEntries($entries, $renderAll, $candidateResults);
+        $files = $this->renderer->assemble(
+            SitemapEntryResult::renderedInOrder($entryKeys, $connection->getNameWithReadWriteType(), $changedResults),
+            $options,
+        );
+        $changedResults = $this->snapshots->persistEntryData($connection, $changedResults);
+        $staged = $connection->transaction(function () use ($connection, $changes, $revision, $fullVersion, $changedResults): bool {
+            if (! $this->lockBuild($connection, $revision)) {
+                return false;
+            }
+
+            $this->snapshots->stageCandidateResults($connection, $changes->capture(), $fullVersion, $changedResults);
+
+            return true;
+        });
+
+        if (! $staged) {
+            return null;
+        }
+
+        $publicationId = $this->cache->stagePublication($files);
+
+        try {
+            $published = $connection->transaction(function () use (
+                $connection,
+                $changes,
+                $revision,
+                $fullVersion,
+                $entryKeys,
+                $options,
+                $changedResults,
+                $files,
+            ): ?array {
+                if (! $this->lockBuild($connection, $revision)) {
+                    return null;
+                }
+
+                $revision = $this->snapshots->commitBuild(
+                    $connection,
+                    $entryKeys,
+                    $options,
+                    $fullVersion,
+                    $changedResults,
+                );
+                // Consumes only the captured changes, so changes recorded meanwhile stay pending.
+                $changes->consume($connection);
+                $this->snapshots->discardCandidateResults($connection);
+
+                return ['revision' => $revision, 'files' => $files];
+            });
+        } catch (Throwable $exception) {
+            $this->cache->discardPublication($publicationId);
+
+            throw $exception;
+        }
+
+        if ($published === null) {
+            $this->cache->discardPublication($publicationId);
+
+            return null;
+        }
+
+        $previousPublicationId = null;
+
+        try {
+            $activated = $this->snapshots->whileRevisionIsCurrent(
+                $published['revision'],
+                function () use ($published, $publicationId, &$previousPublicationId): bool {
+                    $previousPublicationId = $this->cache->activatePublication($published['revision'], $publicationId);
+
+                    return true;
+                },
+            );
+        } catch (Throwable $exception) {
+            $this->cache->discardPublication($publicationId);
+
+            throw $exception;
+        }
+
+        if (! $activated) {
+            $this->cache->discardPublication($publicationId);
+
+            return null;
+        }
+
+        $this->cache->discardPublication($previousPublicationId);
+
+        return $published['files'];
     }
 
     /**
