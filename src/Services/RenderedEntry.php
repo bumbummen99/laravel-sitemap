@@ -142,6 +142,12 @@ final readonly class RenderedEntry
         return 'chunks:'.$this->id.':'.$position.':'.$this->records->hash();
     }
 
+    /** Remove chunks persisted by a build that never staged them; nothing else references this ID. */
+    public function discard(Connection $connection): void
+    {
+        $connection->table('sitemap_entry_chunks')->where('entry_id', $this->id)->delete();
+    }
+
     /** @return array{last_modified_at: string|null, url_data: self} */
     public function toStorage(): array
     {

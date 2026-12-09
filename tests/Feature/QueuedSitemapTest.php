@@ -1264,7 +1264,9 @@ it('rejects a stale build when another worker already completed the same request
 
     SitemapChanges::requestFullRebuild();
 
-    expect($generator->generate())->toBeNull();
+    expect($generator->generate())->toBeNull()
+        ->and(DB::table('sitemap_entry_chunks')->distinct()->pluck('entry_id')->all())
+        ->toBe([explode(':', (string) DB::table('sitemap_entry_results')->value('url_data'))[1]]);
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/winner', false)
         ->assertDontSee('https://example.test/stale', false);
 

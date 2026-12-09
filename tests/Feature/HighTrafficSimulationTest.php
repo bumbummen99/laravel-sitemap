@@ -1,0 +1,406 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Cache\Events\WritingKey;
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Foundation\Exceptions\Handler;
+use Illuminate\Queue\WorkerOptions;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Schema;
+use Random\Engine\Mt19937;
+use Random\Randomizer;
+use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
+use SkyRaptor\LaravelSitemap\Models\SitemapChange;
+use SkyRaptor\LaravelSitemap\Services\CachedPublications;
+use SkyRaptor\LaravelSitemap\Services\PublicationId;
+use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
+use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
+use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotStore;
+use SkyRaptor\LaravelSitemap\Tests\Fixtures\SimulatedPostsEntry;
+use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestEntry;
+use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
+
+/*
+ * A busy afternoon on a large publishing platform, replayed deterministically in one process.
+ * Frontend servers keep their own local copies, worker servers consume a real database queue
+ * and a scheduler runs recovery. Other processes run after a build has read its data and
+ * before it publishes, where production races happen: authors publish and crawlers read, a
+ * second worker picks up a follow-up job, a stalled worker loses its lock and workers crash.
+ * The cache fails over while a worker publishes during a frontend's restore, and containers
+ * are replaced. Raise SITEMAP_SIMULATION_SCALE or vary SITEMAP_SIMULATION_SEED for
+ * longer soak runs; a failure message names the seed and tick that reproduce it.
+ */
+
+const SIMULATED_CRASH = 'Simulated worker crash.';
+
+beforeEach(function (): void {
+    config([
+        'cache.default' => 'array',
+        'cache.stores.sitemap' => ['driver' => 'array'],
+        'laravel-sitemap.cache_store' => 'sitemap',
+        'laravel-sitemap.debounce' => 10,
+        'laravel-sitemap.max_tags_per_sitemap' => 100,
+        'queue.default' => 'database',
+        'queue.connections.database' => [
+            'driver' => 'database',
+            'connection' => null,
+            'table' => 'jobs',
+            'queue' => 'default',
+            'retry_after' => 120,
+        ],
+        'queue.failed' => ['driver' => 'database-uuids', 'database' => config('database.default'), 'table' => 'failed_jobs'],
+    ]);
+
+    $this->loadSitemapMigrations();
+    $this->createTestModelsTable();
+
+    Schema::create('jobs', function (Blueprint $table): void {
+        $table->id();
+        $table->string('queue')->index();
+        $table->longText('payload');
+        $table->unsignedTinyInteger('attempts');
+        $table->unsignedInteger('reserved_at')->nullable();
+        $table->unsignedInteger('available_at');
+        $table->unsignedInteger('created_at');
+    });
+
+    Schema::create('failed_jobs', function (Blueprint $table): void {
+        $table->id();
+        $table->string('uuid')->unique();
+        $table->text('connection');
+        $table->text('queue');
+        $table->longText('payload');
+        $table->longText('exception');
+        $table->timestamp('failed_at')->useCurrent();
+    });
+});
+
+it('stays consistent, fresh and free of leftovers through a busy afternoon on a large site', function (): void {
+    $scale = max(1, (int) getenv('SITEMAP_SIMULATION_SCALE'));
+    $seed = (int) (getenv('SITEMAP_SIMULATION_SEED') ?: 20261209);
+    $random = new Randomizer(new Mt19937($seed));
+    $ticks = 80 * $scale;
+    $tickSeconds = 30;
+    $tick = 0;
+    $where = static function () use ($seed, &$tick): string {
+        return " (seed {$seed}, tick {$tick})";
+    };
+
+    $reported = [];
+    $handler = app(ExceptionHandler::class);
+    assert($handler instanceof Handler);
+    $handler->reportable(function (Throwable $exception) use (&$reported): bool {
+        $reported[] = $exception->getMessage();
+
+        return false;
+    });
+    $this->travelTo(Carbon::parse('2026-03-10 13:00:00 UTC'));
+
+    $now = now();
+    foreach (array_chunk(range(1, 250 * $scale), 500) as $ids) {
+        DB::table('sitemap_test_models')->insert(array_map(
+            static fn (int $id): array => ['id' => $id, 'published' => true, 'created_at' => $now, 'updated_at' => $now],
+            $ids,
+        ));
+    }
+
+    $servers = [];
+    $addServer = function () use (&$servers): void {
+        $servers[] = $this->localSitemapPath.DIRECTORY_SEPARATOR.'frontend-'.count($servers);
+    };
+    for ($server = 0; $server < 6; $server++) {
+        $addServer();
+    }
+
+    $expectedUrls = static function (): array {
+        $urls = ['https://example.test/test'];
+        foreach (SitemapTestModel::query()->where('published', true)->pluck('id') as $id) {
+            $urls[] = 'https://example.test/blog/'.$id;
+        }
+        sort($urls);
+
+        return $urls;
+    };
+
+    /** @return array<string, string> Locations with their lastmod, if any. */
+    $locations = function (string $xml, string $element) use ($where): array {
+        $document = new DOMDocument;
+        $this->assertTrue(@$document->loadXML($xml), 'A server returned malformed XML'.$where());
+        $xpath = new DOMXPath($document);
+        $xpath->registerNamespace('s', 'http://www.sitemaps.org/schemas/sitemap/0.9');
+        $locations = [];
+        foreach ($xpath->query($element) ?: [] as $node) {
+            $location = trim($xpath->evaluate('string(s:loc)', $node));
+            $this->assertArrayNotHasKey($location, $locations, 'A sitemap listed a URL twice'.$where());
+            $locations[$location] = trim($xpath->evaluate('string(s:lastmod)', $node));
+        }
+
+        return $locations;
+    };
+
+    $highestRevision = null;
+    $contentByRevision = [];
+    $newestLastModified = [];
+    $crawl = function (int $server) use (&$servers, &$highestRevision, &$contentByRevision, &$newestLastModified, $locations, $where): ?array {
+        config(['laravel-sitemap.local_copy.path' => $servers[$server]]);
+        $revisionBefore = app(SitemapSnapshotCache::class)->activePublicationId()?->revision;
+        $response = $this->get('/sitemap.xml');
+
+        if ($response->getStatusCode() === 503) {
+            $this->assertNull($highestRevision, 'A published sitemap became unavailable'.$where());
+
+            return null;
+        }
+
+        $response->assertOk();
+        $root = (string) $response->getContent();
+        $children = $locations($root, '/s:sitemapindex/s:sitemap');
+        $entries = $children === [] ? $locations($root, '/s:urlset/s:url') : [];
+
+        foreach (array_keys($children) as $child) {
+            $content = (string) $this->get((string) parse_url($child, PHP_URL_PATH))->assertOk()->getContent();
+            foreach ($locations($content, '/s:urlset/s:url') as $url => $lastModified) {
+                $this->assertArrayNotHasKey($url, $entries, 'Two child sitemaps listed the same URL'.$where());
+                $entries[$url] = $lastModified;
+            }
+        }
+
+        foreach ($entries as $url => $lastModified) {
+            // Posts are only ever touched forward, so an older lastmod means older content was published.
+            $timestamp = $lastModified === '' ? 0 : Carbon::parse($lastModified)->getTimestamp();
+            $this->assertGreaterThanOrEqual($newestLastModified[$url] ?? 0, $timestamp, "A server published an older version of {$url}".$where());
+            $newestLastModified[$url] = $timestamp;
+        }
+
+        $urls = array_keys($entries);
+        sort($urls);
+
+        $revision = app(SitemapSnapshotCache::class)->activePublicationId()?->revision;
+        $this->assertNotNull($revision, 'A served sitemap has no active publication'.$where());
+        // Builds publish right after committing, so between requests the cache must point at the latest commit.
+        $this->assertSame(app(SitemapSnapshotStore::class)->publishedRevision(), $revision, 'The cache points at an older sitemap than the database'.$where());
+        $this->assertGreaterThanOrEqual($highestRevision ?? 0, $revision, 'A server served an older sitemap'.$where());
+        $highestRevision = $revision;
+
+        // A build that publishes mid-request leaves the served (older) content unattributable to one revision.
+        if ($revisionBefore === $revision) {
+            $digest = hash('xxh128', implode("\n", $urls));
+            $this->assertSame($contentByRevision[$revision] ??= $digest, $digest, 'Servers disagree about a revision'.$where());
+        }
+
+        return $urls;
+    };
+
+    $waitingJobs = static fn (): int => DB::table('jobs')->whereNull('reserved_at')->count();
+    $assertNoPileUp = function () use ($waitingJobs, $where): void {
+        // One unique follow-up plus, at most, a crashed attempt waiting for its retry.
+        $this->assertLessThanOrEqual(2, $waitingJobs(), 'Sitemap jobs piled up'.$where());
+    };
+
+    $publish = function (int $writes) use ($random, $assertNoPileUp): void {
+        for ($write = 0; $write < $writes; $write++) {
+            $roll = $random->getInt(1, 100);
+
+            if ($roll <= 45) {
+                SitemapTestModel::query()->create(['published' => true]);
+            } elseif (($post = SitemapTestModel::query()->find($random->getInt(1, (int) SitemapTestModel::query()->max('id')))) !== null) {
+                match (true) {
+                    $roll <= 80 => $post->touch(),
+                    $roll <= 92 => $post->update(['published' => ! $post->published]),
+                    default => $post->delete(),
+                };
+            }
+
+            $assertNoPileUp();
+        }
+    };
+
+    $worker = app('queue.worker');
+    $options = new WorkerOptions(timeout: 0, sleep: 0, maxTries: 0);
+    $dueJobs = static fn (): bool => DB::table('jobs')->whereNull('reserved_at')->where('available_at', '<=', now()->getTimestamp())->exists();
+
+    $exercised = [
+        'mid-build writes' => 0, 'mid-build reads' => 0, 'contended workers' => 0, 'stalled workers' => 0,
+        'crashes' => 0, 'racing restores' => 0, 'fresh checks' => 0,
+    ];
+    $inBuild = false;
+    app()->instance(SimulatedPostsEntry::class, new SimulatedPostsEntry(function () use (
+        &$inBuild, &$exercised, &$servers, $random, $publish, $crawl, $where, $worker, $options, $dueJobs,
+    ): void {
+        if ($inBuild) {
+            return;
+        }
+
+        $inBuild = true;
+
+        try {
+            if ($random->getInt(1, 100) <= 4) {
+                $exercised['crashes']++;
+
+                throw new RuntimeException(SIMULATED_CRASH);
+            }
+
+            if ($random->getInt(1, 100) <= 50) {
+                $exercised['mid-build writes']++;
+                $publish($random->getInt(1, 4));
+            }
+
+            if ($random->getInt(1, 100) <= 50) {
+                $exercised['mid-build reads']++;
+                $crawl($random->getInt(0, count($servers) - 1));
+            }
+
+            if ($random->getInt(1, 100) <= 15) {
+                // Another worker server takes the job queued by a new change and finds this build running.
+                $exercised['contended workers']++;
+                SitemapTestModel::query()->create(['published' => true]);
+                $this->travel(GenerateSitemap::debounceSeconds() + 1)->seconds();
+                $this->assertTrue($dueJobs(), 'A change queued no build'.$where());
+                $worker->runNextJob('database', 'default', $options);
+                $this->assertFalse(app(SitemapGenerator::class)->tryGeneratePending(), 'Two workers built at once'.$where());
+            }
+
+            if ($random->getInt(1, 100) <= 5) {
+                // The worker stalls past its lock TTL; another one builds and publishes meanwhile.
+                $exercised['stalled workers']++;
+                Cache::store('sitemap')->lock(SitemapSnapshotCache::LOCK_KEY)->forceRelease();
+                SitemapTestModel::query()->create(['published' => true]);
+                $this->assertTrue(app(SitemapGenerator::class)->tryGeneratePending(), 'A worker could not take over an expired lock'.$where());
+            }
+        } finally {
+            $inBuild = false;
+        }
+    }));
+    config(['laravel-sitemap.entries' => [SitemapTestEntry::class, SimulatedPostsEntry::class]]);
+
+    $staged = [];
+    $raceNextRestore = false;
+    Event::listen(WritingKey::class, function (WritingKey $event) use (&$staged, &$raceNextRestore, &$inBuild, &$exercised, $where): void {
+        if ($event->storeName !== 'sitemap' || preg_match('/\Asitemap:publication:(\d+-[a-f0-9]{32})\z/', $event->key, $matches) !== 1) {
+            return;
+        }
+
+        $staged[$matches[1]] = true;
+
+        if ($raceNextRestore && ! $inBuild) {
+            // A frontend is warming the cache from the snapshot it read; a worker publishes a newer one first.
+            $raceNextRestore = false;
+            $exercised['racing restores']++;
+            $inBuild = true;
+
+            try {
+                SitemapTestModel::query()->create(['published' => true]);
+                $this->assertTrue(app(SitemapGenerator::class)->tryGeneratePending(), 'A worker could not build during a restore'.$where());
+            } finally {
+                $inBuild = false;
+            }
+        }
+    });
+
+    $runWorkers = function () use ($worker, $options, $dueJobs, $where): void {
+        for ($job = 0; $job < 20; $job++) {
+            if (! $dueJobs()) {
+                return;
+            }
+
+            $worker->runNextJob('database', 'default', $options);
+        }
+
+        $this->fail('The worker servers could not drain the queue'.$where());
+    };
+
+    // The first crawler arrives before any sitemap exists and triggers the first build.
+    expect($crawl(0))->toBeNull();
+
+    for ($tick = 1; $tick <= $ticks; $tick++) {
+        $publish($random->getInt(0, 12));
+        $this->travel($tickSeconds)->seconds();
+
+        if ($tick % 2 === 0) {
+            $this->artisan('sitemap:recover')->assertSuccessful();
+        }
+
+        if ($tick % 40 === 20) {
+            File::deleteDirectory($servers[$random->getInt(0, count($servers) - 1)]);
+        }
+
+        if ($tick === intdiv($ticks, 2)) {
+            $addServer();
+        }
+
+        $runWorkers();
+
+        if (SitemapChange::hasPending()) {
+            $this->assertGreaterThan(0, DB::table('jobs')->count(), 'Pending changes have no queued build'.$where());
+            $oldest = Carbon::parse(SitemapChange::query()->min('changed_at'));
+            $this->assertLessThanOrEqual(150, (int) $oldest->diffInSeconds(now()), 'A change waited too long to be published'.$where());
+        }
+
+        if ($tick % 30 === 0) {
+            Cache::store('sitemap')->flush();
+            $raceNextRestore = true;
+        }
+
+        for ($request = 0; $request < 4; $request++) {
+            $crawl($random->getInt(0, count($servers) - 1));
+        }
+
+        if (! SitemapChange::hasPending() && DB::table('jobs')->count() === 0) {
+            $exercised['fresh checks']++;
+            $expected = $expectedUrls();
+
+            foreach (array_keys($servers) as $server) {
+                $this->assertSame($expected, $crawl($server), "Frontend {$server} served a stale sitemap".$where());
+            }
+        }
+    }
+
+    // Evening: writes stop, the queue drains and every server converges.
+    for ($drain = 0; $drain < 20 && DB::table('jobs')->count() > 0; $drain++) {
+        $this->travel($tickSeconds)->seconds();
+        $runWorkers();
+    }
+
+    $this->artisan('sitemap:recover')->assertSuccessful();
+    $expected = $expectedUrls();
+    foreach (array_keys($servers) as $server) {
+        $this->assertSame($expected, $crawl($server), "Frontend {$server} did not converge".$where());
+    }
+
+    expect($exercised)->each->toBeGreaterThan(0)
+        ->and(SitemapChange::hasPending())->toBeFalse()
+        ->and(DB::table('jobs')->count())->toBe(0)
+        ->and(DB::table('failed_jobs')->count())->toBe(0)
+        ->and(DB::table('sitemap_entry_result_candidates')->count())->toBe(0);
+
+    // No leftovers: only the active publication remains in the cache, and no orphaned entry data.
+    $active = app(SitemapSnapshotCache::class)->activePublicationId();
+    $publications = app(CachedPublications::class);
+    expect($active)->not->toBeNull()
+        ->and(array_keys(Cache::store('sitemap')->get('sitemap:publications')))->toBe([$active?->value]);
+    foreach (array_keys($staged) as $publicationId) {
+        if ($publicationId !== $active?->value) {
+            expect($publications->read(new PublicationId($publicationId)))->toBeNull();
+        }
+    }
+
+    $referencedChunks = DB::table('sitemap_entry_results')->where('url_data', 'like', 'chunks:%')->pluck('url_data')
+        ->map(static fn (string $data): string => explode(':', $data)[1])->unique()->sort()->values()->all();
+    expect(DB::table('sitemap_entry_chunks')->distinct()->orderBy('entry_id')->pluck('entry_id')->all())->toBe($referencedChunks);
+
+    foreach ($servers as $directory) {
+        $copies = File::directories($directory);
+        expect(count($copies))->toBeLessThanOrEqual(2)
+            ->and(array_filter($copies, static fn (string $copy): bool => str_starts_with(basename($copy), '.staging-')))->toBe([]);
+    }
+
+    // Workers fail only where the simulation crashed them; nothing else is reported.
+    expect($reported)
+        ->toBe(array_fill(0, $exercised['crashes'], SIMULATED_CRASH));
+});

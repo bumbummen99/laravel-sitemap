@@ -113,7 +113,7 @@ class SitemapSnapshotStore
 
     /**
      * Write new entry data before the build takes the rebuild lock, so tracked-model saves never
-     * wait for chunk writes. Unreferenced chunks are removed by the next committed build.
+     * wait for chunk writes. A build that cannot stage them discards them with discardEntryData().
      *
      * @param  list<EntryResultRow>  $changedResults
      * @return list<array{entry_key: string, source_version: int, last_modified_at: string|null, url_data: string}>
@@ -130,6 +130,20 @@ class SitemapSnapshotStore
                     : $entry,
             ];
         }, $changedResults);
+    }
+
+    /**
+     * Remove entry data persisted by a build that lost the race to stage it.
+     *
+     * @param  list<EntryResultRow>  $changedResults  The results as rendered, before persistEntryData().
+     */
+    public function discardEntryData(Connection $connection, array $changedResults): void
+    {
+        foreach ($changedResults as $result) {
+            if ($result['url_data'] instanceof RenderedEntry) {
+                $result['url_data']->discard($connection);
+            }
+        }
     }
 
     /**

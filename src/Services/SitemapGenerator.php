@@ -103,18 +103,29 @@ class SitemapGenerator
             SitemapEntryResult::renderedInOrder($entryKeys, $connection->getNameWithReadWriteType(), $changedResults),
             $options,
         );
-        $changedResults = $this->snapshots->persistEntryData($connection, $changedResults);
-        $staged = $connection->transaction(function () use ($connection, $changes, $revision, $fullVersion, $changedResults): bool {
-            if (! $this->lockBuild($connection, $revision)) {
-                return false;
-            }
+        $renderedResults = $changedResults;
 
-            $this->snapshots->stageCandidateResults($connection, $changes->capture(), $fullVersion, $changedResults);
+        try {
+            $changedResults = $this->snapshots->persistEntryData($connection, $renderedResults);
+            $staged = $connection->transaction(function () use ($connection, $changes, $revision, $fullVersion, $changedResults): bool {
+                if (! $this->lockBuild($connection, $revision)) {
+                    return false;
+                }
 
-            return true;
-        });
+                $this->snapshots->stageCandidateResults($connection, $changes->capture(), $fullVersion, $changedResults);
+
+                return true;
+            });
+        } catch (Throwable $exception) {
+            $this->snapshots->discardEntryData($connection, $renderedResults);
+
+            throw $exception;
+        }
 
         if (! $staged) {
+            // Another build published meanwhile; no candidate references the chunks written above.
+            $this->snapshots->discardEntryData($connection, $renderedResults);
+
             return null;
         }
 
