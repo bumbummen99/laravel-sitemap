@@ -84,6 +84,27 @@ it('records changes transactionally and generates the pending sitemap', function
         ->assertSee('https://example.test/test', false)->assertSee('2026-01-02T10:00:00', false);
 });
 
+it('debounces a burst of changes into one delayed build', function (int $debounce): void {
+    Queue::fake([GenerateSitemap::class]);
+    config(['laravel-sitemap.generation' => 'queue', 'laravel-sitemap.debounce' => $debounce]);
+
+    SitemapChanges::record(['first']);
+    SitemapChanges::record(['second']);
+    SitemapChanges::requestFullRebuild();
+
+    $job = Queue::pushed(GenerateSitemap::class)->sole();
+    expect($job->delay)->toBe($debounce)
+        ->and($job->uniqueFor())->toBeGreaterThan($debounce);
+})->with([10, 0]);
+
+it('rejects an invalid debounce', function (): void {
+    config(['laravel-sitemap.generation' => 'queue', 'laravel-sitemap.debounce' => -1]);
+
+    expect(fn () => SitemapChanges::record(['test']))
+        ->toThrow(LogicException::class, 'The sitemap debounce must be a non-negative number of seconds.');
+    expect(SitemapChange::hasPending())->toBeFalse();
+});
+
 it('does not request a rebuild when no pages have changed', function (): void {
     Queue::fake([GenerateSitemap::class]);
     Bus::dispatchNow(new GenerateSitemap);

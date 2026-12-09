@@ -195,7 +195,7 @@ class SettingsIntegrationTest extends TestCase
         Queue::fake([GenerateSitemap::class]);
 
         // A failed dispatch can leave Laravel's unique-job lock until it expires.
-        $this->travel((new GenerateSitemap)->uniqueFor + 1)->seconds();
+        $this->travel((new GenerateSitemap)->uniqueFor() + 1)->seconds();
 
         $this->artisan('sitemap:recover')->assertSuccessful();
         Queue::assertPushed(GenerateSitemap::class);

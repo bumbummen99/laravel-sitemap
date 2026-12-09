@@ -13,6 +13,10 @@ return [
     // 'auto' uses 'request' when the default queue connection is sync.
     'generation' => 'auto',
 
+    // In queue mode, a saved change queues a build to run this many seconds later. Changes saved
+    // meanwhile join that build, so bursts of writes cause at most one build per interval.
+    'debounce' => 10,
+
     'cache_store' => 'redis',
 
     // Each server or container keeps a copy of the active sitemap on local disk, so warm requests

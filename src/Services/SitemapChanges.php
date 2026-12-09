@@ -14,7 +14,7 @@ class SitemapChanges
 {
     /**
      * Record changed pages and request an incremental rebuild in the caller's transaction, if any.
-     * An empty list means no pages changed. In queue mode a rebuild is dispatched after commit.
+     * An empty list means no pages changed. In queue mode a debounced rebuild is dispatched after commit.
      *
      * @param  list<string>  $pages
      */
@@ -40,11 +40,13 @@ class SitemapChanges
             throw new LogicException('Sitemap changes must use the default database connection.');
         }
 
-        $database->transaction(function () use ($pages, $database, $full, $queued): void {
+        $delay = $queued ? GenerateSitemap::debounceSeconds() : 0;
+
+        $database->transaction(function () use ($pages, $database, $full, $queued, $delay): void {
             SitemapChange::record($database->getName(), $pages, $full);
 
             if ($queued) {
-                $database->afterCommit(static fn () => GenerateSitemap::dispatch());
+                $database->afterCommit(static fn () => GenerateSitemap::dispatch()->delay($delay));
             }
         });
     }

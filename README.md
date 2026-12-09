@@ -181,9 +181,11 @@ Recording a change is always cheap: it stores the page revision and a rebuild re
 
 | Mode | Rebuilds run | Use when |
 | --- | --- | --- |
-| `queue` | On a queue worker, dispatched after the change commits. Warm sitemap reads need no database connection. | Queue workers are available. |
+| `queue` | On a queue worker, `debounce` seconds (default 10) after the change commits. Warm sitemap reads need no database connection. | Queue workers are available. |
 | `request` | In the next sitemap request (or `sitemap:generate` / `sitemap:recover`). Saves never build. | There is no queue worker. |
 | `auto` (default) | `request` if the default queue connection uses the `sync` driver, otherwise `queue`. | |
+
+In queue mode, saves only queue a build while none is waiting, so concurrent writers share one queued job rather than piling up jobs. The job is delayed by `debounce` seconds so a burst of saves is published by one build; changes saved while a build runs queue the next one. The delay is not reset by later saves, so constant writes cannot postpone publication: a change normally reaches the sitemap within `debounce` seconds plus one build. Set `debounce` to `0` to build as soon as a worker is free. Your queue driver must support delays of that length (SQS allows up to 900 seconds).
 
 Both modes keep the same guarantees. Only stale entries are rendered, so most rebuilds are cheap; the first build and `sitemap:generate` render every entry. A build cannot publish if another worker has already committed a build since it started. Changes recorded during a build do not discard it: it publishes what it rendered, and those changes stay pending for the next build, so frequent writes cannot starve publication. Generate outside any open application database transaction; use `SitemapChanges` to record rebuild requests inside the transaction. In request mode, a sitemap request that finds another build running, whose build fails, or cannot check the database serves the last published sitemap if available. Failures are reported to your exception handler. Request-mode reads check pending work and the committed revision in one database query, so a failed cache publication is repaired on the next request without rerendering. A full rebuild must fit within your web request timeout.
 
