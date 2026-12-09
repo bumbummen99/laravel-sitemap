@@ -196,7 +196,15 @@ class CachedPublications
     private function updateRegistry(Closure $mutate): void
     {
         $this->store->lock(self::REGISTRY_LOCK_KEY)->block(self::REGISTRY_LOCK_WAIT_SECONDS, function () use ($mutate): void {
-            if (! $this->store->repository()->forever(self::REGISTRY_KEY, $mutate($this->registry()))) {
+            $registry = $this->registry();
+            $updated = $mutate($registry);
+
+            // Database stores on MySQL report rewriting an unchanged value as a failed write.
+            if ($updated === $registry) {
+                return;
+            }
+
+            if (! $this->store->repository()->forever(self::REGISTRY_KEY, $updated)) {
                 throw new RuntimeException('Failed to record the staged sitemap publications.');
             }
         });

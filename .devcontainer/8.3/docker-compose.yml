@@ -1,0 +1,8 @@
+# A separate project per PHP version, so each gets its own MySQL and Redis.
+name: laravel-sitemap-php83
+
+services:
+  workspace:
+    build:
+      args:
+        PHP_VERSION: '8.3'

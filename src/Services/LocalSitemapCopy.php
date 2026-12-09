@@ -194,7 +194,8 @@ class LocalSitemapCopy
     {
         $publications = [];
 
-        foreach (scandir($root) ?: [] as $name) {
+        // Other processes on this server prune too, and may remove what this one is reading.
+        foreach (@scandir($root) ?: [] as $name) {
             $path = $root.DIRECTORY_SEPARATOR.$name;
             $publicationId = PublicationId::parse($name);
 
@@ -214,12 +215,8 @@ class LocalSitemapCopy
 
     private function deleteDirectory(string $directory): void
     {
-        if (! is_dir($directory)) {
-            return;
-        }
-
         // Another process may still read these files; on Windows that blocks deletion until a later prune.
-        foreach (scandir($directory) ?: [] as $name) {
+        foreach (@scandir($directory) ?: [] as $name) {
             if ($name !== '.' && $name !== '..') {
                 @unlink($directory.DIRECTORY_SEPARATOR.$name);
             }

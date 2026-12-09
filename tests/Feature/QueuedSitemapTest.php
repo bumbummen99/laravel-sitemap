@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Events\TransactionCommitted;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
@@ -1145,6 +1146,32 @@ it('removes superseded cache publications as soon as a newer revision is publish
     expect(app(SitemapSnapshotCache::class)->activePublicationId()?->revision)->toBe(2)
         ->and($publications->read($superseded))->toBeNull()
         ->and($publications->read($inFlight)?->offsetGet('sitemap.xml'))->toBe('<in-flight/>');
+});
+
+it('discards a publication that is already gone from a database cache store', function (): void {
+    Schema::create('cache', function (Blueprint $table): void {
+        $table->string('key')->primary();
+        $table->mediumText('value');
+        $table->integer('expiration');
+    });
+    Schema::create('cache_locks', function (Blueprint $table): void {
+        $table->string('key')->primary();
+        $table->string('owner');
+        $table->integer('expiration');
+    });
+    config([
+        'cache.stores.shared' => ['driver' => 'database', 'connection' => null, 'table' => 'cache', 'lock_table' => 'cache_locks'],
+        'laravel-sitemap.cache_store' => 'shared',
+    ]);
+    $this->freezeSecond();
+    $publications = app(CachedPublications::class);
+    $publication = $publications->stage(1, SitemapFiles::fromArray(['sitemap.xml' => '<staged/>']));
+    $publications->discard($publication);
+
+    // MySQL reports rewriting an unchanged registry within the same second as no affected rows.
+    $publications->discard($publication);
+
+    expect($publications->read($publication))->toBeNull();
 });
 
 it('keeps a change pending when it commits after a build consumed a newer change', function (): void {

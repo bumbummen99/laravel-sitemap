@@ -80,6 +80,12 @@
         "test:unit": [
             "vendor/bin/pest --parallel"
         ],
+        "test:mysql": [
+            "Composer\\Config::disableProcessTimeout",
+            "@putenv SITEMAP_TEST_MYSQL=1",
+            "@putenv SITEMAP_TEST_REDIS=1",
+            "vendor/bin/pest"
+        ],
         "test": [
             "@analyse",
             "@lint:check",

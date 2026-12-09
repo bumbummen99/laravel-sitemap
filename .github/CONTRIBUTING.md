@@ -26,6 +26,11 @@ Clone your fork, then install the dev dependencies:
 composer install
 ```
 
+The devcontainers in `.devcontainer` (one per supported PHP version) start their own
+MySQL 8.4 and Redis 7 next to the workspace, like the CI MySQL job, and set the
+`DB_*` and `REDIS_*` variables that point to them. `docker-compose.base.yml` defines
+the services; each version's `docker-compose.yml` only sets `PHP_VERSION`.
+
 ## Lint
 
 Lint your code:
@@ -108,7 +113,7 @@ composer test
 CI runs lint and type coverage once on PHP 8.5 and Laravel 13 with Pest 5
 and type-coverage plugin 5.0.1 or newer, which includes the cache-locking fix.
 PHPStan and the test suite still run across the full compatibility matrix.
-The type-coverage threshold remains 100%. A separate MySQL 8 job runs the full
+The type-coverage threshold remains 100%. A separate job with MySQL 8 and Redis runs the full
 test suite serially against Laravel 13.
 
 Test rendering rules directly with entry objects, without running the
@@ -123,6 +128,42 @@ consistency, commit a rebuild from a second SQLite connection during the HTTP
 read and assert that the response matches a complete publication. For XML
 assembly failures, use a failing sitemap index view composer and verify the old
 publication both before and after cache eviction.
+
+To run the full suite against MySQL and Redis, as the MySQL job does, use the
+devcontainer or set the `DB_*` and `REDIS_HOST` variables yourself:
+
+```bash
+composer test:mysql
+```
+
+It runs serially and drops every table in the configured database, so point it
+only at a throwaway database.
+
+### Simulations
+
+`tests/Feature/HighTrafficSimulationTest.php` interleaves requests, builds and
+failures inside one process. A seed makes each run repeatable. Set
+`SITEMAP_SIMULATION_SEED` to replay a run and `SITEMAP_SIMULATION_SCALE` to make
+it longer.
+
+`tests/Feature/MultiProcessSimulationTest.php` runs a real fleet of separate
+processes against one MySQL and one cache server. The fleet has `php -S` frontends,
+`queue:work` workers, a scheduler that runs `sitemap:recover`, and authors that
+change posts. While they run, the test kills, freezes and crashes builds, loses the
+cache and a server's local copy, and deploys. It checks every response as it
+crawls, then checks that the fleet converges on the database without leftover
+data. The test needs the `pcntl` extension and runs only in the MySQL job. With
+`SITEMAP_TEST_REDIS=1` the shared cache is Redis; otherwise it is Laravel's
+database cache store. CI runs it with both.
+
+```bash
+SITEMAP_SIMULATION_REPORT=1 composer test:mysql -- tests/Feature/MultiProcessSimulationTest.php
+```
+
+`SITEMAP_SIMULATION_SECONDS` sets how long the busy phase lasts. The default is
+30 seconds. `SITEMAP_SIMULATION_REPORT=1` prints what happened during the run.
+A killed build holds the generation lock until it expires, two minutes in
+production, so the test releases that lock itself.
 
 For local PHP 8.3 or Pest 4 compatibility testing, run the checks without type
 coverage instead of `composer test`:
