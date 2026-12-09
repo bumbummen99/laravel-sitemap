@@ -128,8 +128,12 @@ class SitemapSnapshotCache
         try {
             foreach ($sitemaps->streams() as $name => $file) {
                 $manifest['files'][$name] = ['chunks' => 0, 'size' => $file->size(), 'hash' => $file->hash()];
+                $chunks = 0;
+
                 foreach ($file->chunks() as $data) {
-                    $chunkKey = $this->fileChunkKey($publicationId, $name, $manifest['files'][$name]['chunks']++);
+                    // Count the chunk before writing it so a failed write is still cleaned up.
+                    $manifest['files'][$name]['chunks'] = $chunks + 1;
+                    $chunkKey = $this->fileChunkKey($publicationId, $name, $chunks++);
 
                     if (! $this->cache()->forever($chunkKey, $data)) {
                         throw new RuntimeException('Failed to stage a sitemap file chunk.');
