@@ -16,30 +16,27 @@ use LogicException;
  */
 final readonly class SitemapCachePolicy
 {
-    private const array DEFAULTS = [
-        'max_age' => 60,
-        'stale_while_revalidate' => 60,
-        'stale_if_error' => 86400,
-    ];
-
     /** @param array{max_age: int, stale_while_revalidate: int, stale_if_error: int} $lifetimes */
     private function __construct(private array $lifetimes) {}
 
     public static function fromConfiguration(): self
     {
-        $lifetimes = [];
+        return new self([
+            'max_age' => self::lifetime('max_age', 60),
+            'stale_while_revalidate' => self::lifetime('stale_while_revalidate', 60),
+            'stale_if_error' => self::lifetime('stale_if_error', 86400),
+        ]);
+    }
 
-        foreach (self::DEFAULTS as $directive => $default) {
-            $seconds = config("laravel-sitemap.http_cache.{$directive}", $default);
+    private static function lifetime(string $directive, int $default): int
+    {
+        $seconds = config("laravel-sitemap.http_cache.{$directive}", $default);
 
-            if (! is_int($seconds) || $seconds < 0) {
-                throw new LogicException("The sitemap HTTP cache {$directive} must be a non-negative integer.");
-            }
-
-            $lifetimes[$directive] = $seconds;
+        if (! is_int($seconds) || $seconds < 0) {
+            throw new LogicException("The sitemap HTTP cache {$directive} must be a non-negative integer.");
         }
 
-        return new self($lifetimes);
+        return $seconds;
     }
 
     /** Mark a published file cacheable; a matching conditional request becomes an empty 304. */
