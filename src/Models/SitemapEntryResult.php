@@ -66,7 +66,6 @@ class SitemapEntryResult extends Model
      */
     public static function renderedInOrder(array $entryKeys, string $connection, array $changedResults = []): array
     {
-        $resultsByKey = self::loadByEntryKey($entryKeys, $connection, ['entry_key', 'last_modified_at', 'url_data']);
         $changedEntries = [];
 
         foreach ($changedResults as $result) {
@@ -76,6 +75,8 @@ class SitemapEntryResult extends Model
             );
         }
 
+        $unchangedKeys = array_values(array_diff($entryKeys, array_keys($changedEntries)));
+        $resultsByKey = self::loadByEntryKey($unchangedKeys, $connection, ['entry_key', 'last_modified_at', 'url_data']);
         $entries = [];
 
         foreach ($entryKeys as $entryKey) {

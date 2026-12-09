@@ -54,12 +54,10 @@ class SitemapGenerator
                 $entryKeys,
             );
             $changedResults = $this->renderOutdatedEntries($entries, $renderAll, $candidateResults);
-            $renderedEntries = SitemapEntryResult::renderedInOrder(
-                $entryKeys,
-                $this->database->connection()->getNameWithReadWriteType(),
-                $changedResults,
+            $files = $this->renderer->assemble(
+                SitemapEntryResult::renderedInOrder($entryKeys, $connection->getNameWithReadWriteType(), $changedResults),
+                $options,
             );
-            $files = $this->renderer->assemble($renderedEntries, $options);
             $staged = $connection->transaction(function () use ($connection, $rebuild, $revision, $changedResults): bool {
                 if ($this->lockBuild($connection, $rebuild, $revision) === null) {
                     return false;
@@ -122,13 +120,7 @@ class SitemapGenerator
                 $activated = $this->snapshots->whileRevisionIsCurrent(
                     $published['revision'],
                     function () use ($published, $publicationId, &$previousPublicationId): bool {
-                        $activation = $this->cache->activatePublication($published['revision'], $publicationId);
-
-                        if (! $activation['activated']) {
-                            return false;
-                        }
-
-                        $previousPublicationId = $activation['previous_publication_id'];
+                        $previousPublicationId = $this->cache->activatePublication($published['revision'], $publicationId);
 
                         return true;
                     },

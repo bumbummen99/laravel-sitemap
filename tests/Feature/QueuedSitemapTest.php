@@ -1282,6 +1282,44 @@ it('reconciles a current cache pointer without loading the XML payload', functio
     Queue::assertNotPushed(GenerateSitemap::class);
 });
 
+it('recovers after the database snapshot rolls back but the cache does not', function (string $mode): void {
+    Queue::fake([GenerateSitemap::class]);
+    $url = 'https://example.test/backup';
+    $entry = new CallbackSitemapEntry(function () use (&$url): string {
+        return $url;
+    });
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class], 'laravel-sitemap.generation' => $mode]);
+    $generator = app(SitemapGenerator::class);
+    $generator->generate();
+    $tables = ['sitemap_snapshots', 'sitemap_entry_results', 'sitemap_rebuilds', 'sitemap_page_modifications'];
+    $backup = [];
+
+    foreach ($tables as $table) {
+        $backup[$table] = DB::table($table)->get()->map(static fn (object $row): array => (array) $row)->all();
+    }
+
+    $url = 'https://example.test/discarded';
+    SitemapChanges::record(['callback']);
+    $generator->generate();
+    foreach ($backup as $table => $rows) {
+        DB::table($table)->delete();
+        DB::table($table)->insert($rows);
+    }
+
+    if ($mode === 'queue') {
+        $this->artisan('sitemap:recover')->assertSuccessful();
+    }
+
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/backup', false)
+        ->assertDontSee($url, false);
+
+    $url = 'https://example.test/new';
+    SitemapChanges::record(['callback']);
+    $generator->generate();
+    $this->get('/sitemap.xml')->assertOk()->assertSee($url, false);
+})->with(['queue', 'request']);
+
 it('warms a missing payload even when the cache pointer is current', function (): void {
     Queue::fake([GenerateSitemap::class]);
     Bus::dispatchNow(new GenerateSitemap);

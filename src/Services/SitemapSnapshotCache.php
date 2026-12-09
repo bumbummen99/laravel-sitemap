@@ -37,7 +37,7 @@ class SitemapSnapshotCache
     public function __construct(private readonly SitemapSnapshotStore $snapshots) {}
 
     /** The active publication named by the cache pointer, or null on a cache miss. */
-    public function activePublicationId(?int $minimumRevision = null): ?string
+    public function activePublicationId(?int $expectedRevision = null): ?string
     {
         $value = $this->cache()->get(self::CACHE_KEY);
         $pointer = $this->pointer($value);
@@ -46,7 +46,7 @@ class SitemapSnapshotCache
             Log::warning('Ignoring an invalid cached sitemap publication.');
         }
 
-        return $pointer !== null && ($minimumRevision === null || $pointer['revision'] >= $minimumRevision)
+        return $pointer !== null && ($expectedRevision === null || $pointer['revision'] === $expectedRevision)
             ? $pointer['publication_id']
             : null;
     }
@@ -65,12 +65,12 @@ class SitemapSnapshotCache
         return null;
     }
 
-    public function cached(?int $minimumRevision = null): ?SitemapPublication
+    public function cached(?int $expectedRevision = null): ?SitemapPublication
     {
         $value = $this->cache()->get(self::CACHE_KEY);
         $pointer = $this->pointer($value);
 
-        if ($minimumRevision !== null && ($pointer === null || $pointer['revision'] < $minimumRevision)) {
+        if ($expectedRevision !== null && ($pointer['revision'] ?? null) !== $expectedRevision) {
             return null;
         }
 
@@ -100,16 +100,13 @@ class SitemapSnapshotCache
 
     /**
      * Switch the cache pointer while the caller holds the snapshot lock at this revision.
+     * The database may have been rolled back, so its locked revision takes precedence.
      *
-     * @return array{activated: bool, previous_publication_id: string|null}
+     * @return string|null The previous publication ID.
      */
-    public function activatePublication(int $revision, string $publicationId): array
+    public function activatePublication(int $revision, string $publicationId): ?string
     {
         $previousPointer = $this->storedPointer();
-
-        if (($previousPointer['revision'] ?? 0) > $revision) {
-            return ['activated' => false, 'previous_publication_id' => null];
-        }
 
         $pointer = ['revision' => $revision, 'publication_id' => $publicationId];
 
@@ -117,10 +114,7 @@ class SitemapSnapshotCache
             throw new RuntimeException('Failed to publish the sitemap.');
         }
 
-        return [
-            'activated' => true,
-            'previous_publication_id' => $previousPointer['publication_id'] ?? null,
-        ];
+        return $previousPointer['publication_id'] ?? null;
     }
 
     /**
@@ -184,15 +178,14 @@ class SitemapSnapshotCache
     }
 
     /** Restore the database snapshot while the caller owns the restore lock. */
-    public function restoreUnlocked(?int $minimumRevision = null): ?SitemapPublication
+    public function restoreUnlocked(?int $expectedRevision = null): ?SitemapPublication
     {
-        return $this->cached($minimumRevision) ?? $this->restoreFromSnapshot();
+        return $this->cached($expectedRevision) ?? $this->restoreFromSnapshot();
     }
 
     /**
-     * Like restore(), but also replaces a cached publication older than the stored snapshot. A cache
-     * that was swapped for another endpoint, or restored from a backup, can hold an outdated pointer
-     * that warm reads cannot detect without the database.
+     * Replace a cached publication that does not match the committed snapshot, including after
+     * a cache swap or a database restore.
      */
     public function reconcile(): bool
     {
@@ -203,7 +196,7 @@ class SitemapSnapshotCache
             $revision = $this->snapshots->publishedRevision();
 
             if ($pointer !== null
-                && $pointer['revision'] >= ($revision ?? 0)
+                && $pointer['revision'] === $revision
                 && $this->hasPayload($pointer['publication_id'])) {
                 return true;
             }
@@ -263,13 +256,7 @@ class SitemapSnapshotCache
             $activated = $this->snapshots->whileRevisionIsCurrent(
                 $revision,
                 function () use ($revision, $publicationId, &$previousPublicationId): bool {
-                    $activation = $this->activatePublication($revision, $publicationId);
-
-                    if (! $activation['activated']) {
-                        return false;
-                    }
-
-                    $previousPublicationId = $activation['previous_publication_id'];
+                    $previousPublicationId = $this->activatePublication($revision, $publicationId);
 
                     return true;
                 },

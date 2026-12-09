@@ -16,9 +16,9 @@ class SitemapReader
     ) {}
 
     /** Warm read: one small cache read, plus the payload when this server has not seen the publication yet. */
-    public function cached(string $filename, ?int $minimumRevision = null): ?PublishedFile
+    public function cached(string $filename, ?int $expectedRevision = null): ?PublishedFile
     {
-        $publicationId = $this->cache->activePublicationId($minimumRevision);
+        $publicationId = $this->cache->activePublicationId($expectedRevision);
 
         if ($publicationId === null) {
             return null;
@@ -42,16 +42,16 @@ class SitemapReader
     }
 
     /** Cold read from the stored snapshot, or null before the first build. */
-    public function restored(string $filename, ?int $minimumRevision = null): ?PublishedFile
+    public function restored(string $filename, ?int $expectedRevision = null): ?PublishedFile
     {
-        return $this->cache->whileRestoring(function () use ($filename, $minimumRevision): ?PublishedFile {
-            $cached = $this->cached($filename, $minimumRevision);
+        return $this->cache->whileRestoring(function () use ($filename, $expectedRevision): ?PublishedFile {
+            $cached = $this->cached($filename, $expectedRevision);
 
             if ($cached !== null) {
                 return $cached;
             }
 
-            $publication = $this->cache->restoreUnlocked($minimumRevision);
+            $publication = $this->cache->restoreUnlocked($expectedRevision);
 
             if ($publication === null) {
                 return null;
@@ -65,8 +65,8 @@ class SitemapReader
         });
     }
 
-    public function published(string $filename, ?int $minimumRevision = null): ?PublishedFile
+    public function published(string $filename, ?int $expectedRevision = null): ?PublishedFile
     {
-        return $this->cached($filename, $minimumRevision) ?? $this->restored($filename, $minimumRevision);
+        return $this->cached($filename, $expectedRevision) ?? $this->restored($filename, $expectedRevision);
     }
 }

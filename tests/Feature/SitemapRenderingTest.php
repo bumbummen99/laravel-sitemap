@@ -3,11 +3,13 @@
 declare(strict_types=1);
 
 use Carbon\Carbon;
-use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry as SitemapEntryContract;
 use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
+use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 use SkyRaptor\LaravelSitemap\Services\SitemapRenderer;
 use SkyRaptor\LaravelSitemap\Services\SitemapRenderOptions;
 use Spatie\Sitemap\Tags\Url;
@@ -18,7 +20,7 @@ function renderSitemapEntry(SitemapEntryContract $entry): array
     $renderer = new SitemapRenderer;
 
     return $renderer->assemble(
-        [$renderer->renderEntry($entry, CarbonImmutable::parse('2026-01-01 UTC'))],
+        [$renderer->renderEntry($entry)],
         SitemapRenderOptions::fromConfiguration(),
     );
 }
@@ -146,4 +148,70 @@ it('rejects a single URL fragment that cannot fit in a sitemap file', function (
 
     expect(fn () => renderSitemapEntry($entry))
         ->toThrow(LogicException::class, 'A sitemap URL fragment exceeds the configured byte limit.');
+});
+
+it('builds and restores a large sitemap within a 128 MiB PHP allocation budget', function (): void {
+    $this->loadSitemapMigrations();
+    $entry = new class implements SitemapEntryContract
+    {
+        public function modificationPage(): ?string
+        {
+            return null;
+        }
+
+        public function getLastModificationDate(): ?CarbonInterface
+        {
+            return null;
+        }
+
+        public function urls(): iterable
+        {
+            $prefix = 'https://example.test/'.str_repeat('a', 380).'/';
+
+            for ($index = 0; $index < 50_000; $index++) {
+                yield Url::create($prefix.$index);
+            }
+        }
+    };
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.cache_store' => 'array', 'laravel-sitemap.entries' => [$entry::class]]);
+
+    memory_reset_peak_usage();
+    $xml = app(SitemapGenerator::class)->generate()['sitemap.xml'];
+    $generationPeak = memory_get_peak_usage();
+    $hash = hash('sha256', $xml);
+    expect(substr_count($xml, '<url>'))->toBe(50_000);
+    unset($xml);
+    Cache::store('array')->flush();
+
+    memory_reset_peak_usage();
+    $response = $this->get('/sitemap.xml')->assertOk();
+    $restorePeak = memory_get_peak_usage();
+
+    expect(hash('sha256', $response->getContent()))->toBe($hash)
+        ->and($generationPeak)->toBeLessThan(128 * 1024 * 1024)
+        ->and($restorePeak)->toBeLessThan(128 * 1024 * 1024);
+});
+
+it('restores snapshots stored in the previous URL data format', function (): void {
+    $this->loadSitemapMigrations();
+    $entry = new class extends SitemapEntry
+    {
+        public function getUrl(): string
+        {
+            return 'https://example.test/legacy';
+        }
+    };
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.cache_store' => 'array', 'laravel-sitemap.entries' => [$entry::class]]);
+    app(SitemapGenerator::class)->generate();
+
+    DB::table('sitemap_entry_results')->update([
+        'url_data' => json_encode([
+            ['url' => 'https://example.test/legacy', 'xml' => "    <url><loc>https://example.test/legacy</loc></url>\n"],
+        ], JSON_THROW_ON_ERROR),
+    ]);
+    Cache::store('array')->flush();
+
+    $this->get('/sitemap.xml')->assertOk()->assertSee('<loc>https://example.test/legacy</loc>', false);
 });
