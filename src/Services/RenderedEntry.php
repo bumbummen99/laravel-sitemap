@@ -15,7 +15,11 @@ use RuntimeException;
  */
 final readonly class RenderedEntry
 {
-    private const string RECORD_HEADER = "sitemap-fragments-v1\n";
+    private const string UNCOMPRESSED_HEADER = "sitemap-fragments-v1\n";
+
+    private const string COMPRESSED_HEADER = "sitemap-fragments-v2\n";
+
+    private const int BLOCK_BYTES = 256 * 1024;
 
     private function __construct(
         public ?CarbonImmutable $lastModifiedAt,
@@ -26,13 +30,36 @@ final readonly class RenderedEntry
     public static function fromFragments(?CarbonImmutable $lastModifiedAt, iterable $fragments): self
     {
         $stream = new TemporarySitemapStream;
-        $stream->append(self::RECORD_HEADER);
+        $stream->append(self::COMPRESSED_HEADER);
+        $block = '';
 
         foreach ($fragments as $url => $xml) {
-            $stream->append(json_encode([$url, $xml], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)."\n");
+            $record = json_encode([$url, $xml], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)."\n";
+
+            if ($block !== '' && strlen($block) + strlen($record) > self::BLOCK_BYTES) {
+                self::writeBlock($stream, $block);
+                $block = '';
+            }
+
+            $block .= $record;
+        }
+
+        if ($block !== '') {
+            self::writeBlock($stream, $block);
         }
 
         return new self($lastModifiedAt, $stream->contents());
+    }
+
+    private static function writeBlock(TemporarySitemapStream $stream, string $block): void
+    {
+        $compressed = gzencode($block, 1);
+
+        if ($compressed === false) {
+            throw new RuntimeException('Unable to compress a sitemap entry block.');
+        }
+
+        $stream->append(base64_encode($compressed)."\n");
     }
 
     public static function fromStorage(?string $lastModifiedAt, string $urlData): self
@@ -49,7 +76,20 @@ final readonly class RenderedEntry
     /** @return iterable<string, string> */
     public function fragments(): iterable
     {
-        if (! str_starts_with($this->urlData, self::RECORD_HEADER)) {
+        if (str_starts_with($this->urlData, self::COMPRESSED_HEADER)) {
+            foreach (self::lines($this->urlData, strlen(self::COMPRESSED_HEADER)) as $line) {
+                $compressed = base64_decode($line, true);
+                $block = $compressed === false ? false : @gzdecode($compressed);
+
+                if ($block === false) {
+                    throw new RuntimeException('A stored sitemap entry has an invalid compressed block.');
+                }
+
+                yield from self::readRecords($block);
+            }
+        } elseif (str_starts_with($this->urlData, self::UNCOMPRESSED_HEADER)) {
+            yield from self::readRecords($this->urlData, strlen(self::UNCOMPRESSED_HEADER));
+        } else {
             $storedUrls = json_decode($this->urlData, true, flags: JSON_THROW_ON_ERROR);
 
             if (! is_array($storedUrls) || ! array_is_list($storedUrls)) {
@@ -63,20 +103,30 @@ final readonly class RenderedEntry
 
                 yield $url['url'] => $url['xml'];
             }
-
-            return;
         }
+    }
 
-        $length = strlen($this->urlData);
+    /** @return iterable<string> */
+    private static function lines(string $data, int $offset): iterable
+    {
+        $length = strlen($data);
 
-        for ($offset = strlen(self::RECORD_HEADER); $offset < $length; $offset = $end + 1) {
-            $end = strpos($this->urlData, "\n", $offset);
+        for (; $offset < $length; $offset = $end + 1) {
+            $end = strpos($data, "\n", $offset);
 
             if ($end === false) {
                 throw new RuntimeException('A stored sitemap entry has a truncated URL record.');
             }
 
-            $record = json_decode(substr($this->urlData, $offset, $end - $offset), true, flags: JSON_THROW_ON_ERROR);
+            yield substr($data, $offset, $end - $offset);
+        }
+    }
+
+    /** @return iterable<string, string> */
+    private static function readRecords(string $data, int $offset = 0): iterable
+    {
+        foreach (self::lines($data, $offset) as $line) {
+            $record = json_decode($line, true, flags: JSON_THROW_ON_ERROR);
 
             if (! is_array($record) || ! is_string($record[0] ?? null) || ! is_string($record[1] ?? null)) {
                 throw new RuntimeException('A stored sitemap entry has invalid URL data.');

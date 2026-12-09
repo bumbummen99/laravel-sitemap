@@ -14,7 +14,7 @@ Incremental sitemap generation with durable change tracking, on a queue worker o
 
 ## Installation
 
-You can install the package via Composer:
+The package requires PHP's zlib extension to compress stored sitemap entry data. Install via Composer:
 
 ```bash
 composer require skyraptor/laravel-sitemap

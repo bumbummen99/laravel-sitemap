@@ -193,7 +193,7 @@ it('builds and restores a large sitemap within a 128 MiB PHP allocation budget',
         ->and($restorePeak)->toBeLessThan(128 * 1024 * 1024);
 });
 
-it('restores snapshots stored in the previous URL data format', function (): void {
+it('restores snapshots stored in previous URL data formats', function (string $urlData): void {
     $this->loadSitemapMigrations();
     $entry = new class extends SitemapEntry
     {
@@ -206,12 +206,11 @@ it('restores snapshots stored in the previous URL data format', function (): voi
     config(['laravel-sitemap.cache_store' => 'array', 'laravel-sitemap.entries' => [$entry::class]]);
     app(SitemapGenerator::class)->generate();
 
-    DB::table('sitemap_entry_results')->update([
-        'url_data' => json_encode([
-            ['url' => 'https://example.test/legacy', 'xml' => "    <url><loc>https://example.test/legacy</loc></url>\n"],
-        ], JSON_THROW_ON_ERROR),
-    ]);
+    DB::table('sitemap_entry_results')->update(['url_data' => $urlData]);
     Cache::store('array')->flush();
 
     $this->get('/sitemap.xml')->assertOk()->assertSee('<loc>https://example.test/legacy</loc>', false);
-});
+})->with([
+    'JSON array' => ['[{"url":"https://example.test/legacy","xml":"<url><loc>https://example.test/legacy</loc></url>"}]'],
+    'uncompressed records' => ["sitemap-fragments-v1\n".'["https://example.test/legacy","<url><loc>https://example.test/legacy</loc></url>"]'."\n"],
+]);
