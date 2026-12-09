@@ -22,7 +22,7 @@ class LocalSitemapCopy
 
     private const int ABANDONED_STAGING_SECONDS = 3600;
 
-    /** @return PublishedFile|null The file, or null when the publication is not installed on this server. */
+    /** @return PublishedFile|null The file, or null when it is unavailable in the local copy. */
     public function read(string $publicationId, string $filename): ?PublishedFile
     {
         $directory = $this->publicationDirectory($publicationId);
@@ -39,9 +39,7 @@ class LocalSitemapCopy
             }
         }
 
-        clearstatcache(true, $directory);
-
-        return is_dir($directory) ? new PublishedFile(null) : null;
+        return null;
     }
 
     /**

@@ -38,6 +38,7 @@ beforeEach(function (): void {
 it('serves warm reads from the local copy with one small cache read and no database', function (): void {
     Bus::dispatchNow(new GenerateSitemap);
     $published = $this->get('/sitemap.xml')->assertOk()->getContent();
+    $publication = Cache::store('sitemap')->get(SitemapSnapshotCache::CACHE_KEY);
 
     $reads = [];
     Event::listen([CacheHit::class, CacheMissed::class], static function (CacheHit|CacheMissed $event) use (&$reads): void {
@@ -53,7 +54,11 @@ it('serves warm reads from the local copy with one small cache read and no datab
         DB::setDefaultConnection($connection);
     }
 
-    expect($reads)->toBe([SitemapSnapshotCache::CACHE_KEY, SitemapSnapshotCache::CACHE_KEY])
+    expect($reads)->toBe([
+        SitemapSnapshotCache::CACHE_KEY,
+        SitemapSnapshotCache::CACHE_KEY,
+        'sitemap:publication:'.$publication['publication_id'],
+    ])
         ->and(File::directories($this->localSitemapPath))->toHaveCount(1);
 });
 
@@ -88,6 +93,19 @@ it('falls back to the cached payload when the local copy is missing', function (
     $this->get('/sitemap.xml')->assertOk()->assertContent($published);
 
     expect(File::directories($this->localSitemapPath))->toHaveCount(1);
+});
+
+it('falls back to the cached payload when a local publication file disappears', function (): void {
+    Bus::dispatchNow(new GenerateSitemap);
+    $published = $this->get('/sitemap.xml')->assertOk()->getContent();
+    $publication = Cache::store('sitemap')->get(SitemapSnapshotCache::CACHE_KEY);
+    $localFile = $this->localSitemapPath.DIRECTORY_SEPARATOR.$publication['publication_id'].DIRECTORY_SEPARATOR.'sitemap.xml';
+
+    File::delete($localFile);
+
+    expect(File::isDirectory(dirname($localFile)))->toBeTrue();
+
+    $this->get('/sitemap.xml')->assertOk()->assertContent($published);
 });
 
 it('serves from the shared cache when the local copy is disabled or unwritable', function (bool $enabled): void {
