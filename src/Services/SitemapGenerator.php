@@ -23,6 +23,7 @@ class SitemapGenerator
         private readonly SitemapRenderer $renderer,
         private readonly SitemapSnapshotStore $snapshots,
         private readonly SitemapSnapshotCache $cache,
+        private readonly CachedPublications $publications,
         private readonly DatabaseManager $database,
     ) {}
 
@@ -35,11 +36,7 @@ class SitemapGenerator
      */
     public function generate(): ?SitemapFiles
     {
-        $connection = $this->database->connection();
-
-        if ($connection->transactionLevel() !== 0) {
-            throw new LogicException('Generate the sitemap outside a database transaction.');
-        }
+        $connection = $this->connectionOutsideTransaction();
 
         return $this->cache->generationLock()->block(1, fn (): ?SitemapFiles => $this->generateLocked($connection));
     }
@@ -51,29 +48,26 @@ class SitemapGenerator
      */
     public function tryGeneratePending(): bool
     {
+        $connection = $this->connectionOutsideTransaction();
+
+        return $this->cache->generationLock()->get(function () use ($connection): bool {
+            if (SitemapChange::hasPending() || $this->snapshots->publishedRevision() === null) {
+                $this->generateLocked($connection);
+            }
+
+            return true;
+        });
+    }
+
+    private function connectionOutsideTransaction(): Connection
+    {
         $connection = $this->database->connection();
 
         if ($connection->transactionLevel() !== 0) {
             throw new LogicException('Generate the sitemap outside a database transaction.');
         }
 
-        $lock = $this->cache->generationLock();
-
-        if (! $lock->get()) {
-            return false;
-        }
-
-        try {
-            if (! SitemapChange::hasPending() && $this->snapshots->publishedRevision() !== null) {
-                return true;
-            }
-
-            $this->generateLocked($connection);
-
-            return true;
-        } finally {
-            $lock->release();
-        }
+        return $connection;
     }
 
     /** Lock the request row; false when another build published since this one started. */
@@ -89,17 +83,7 @@ class SitemapGenerator
     /** Compact the change log unless a build is running; a running build drains it instead. */
     public function compactChanges(): void
     {
-        $lock = $this->cache->generationLock();
-
-        if (! $lock->get()) {
-            return;
-        }
-
-        try {
-            SitemapChange::compact($this->database->connection());
-        } finally {
-            $lock->release();
-        }
+        $this->cache->generationLock()->get(fn () => SitemapChange::compact($this->database->connection()));
     }
 
     /** Render stale entries, then commit and publish the sitemap while the generation lock is held. */
@@ -134,10 +118,11 @@ class SitemapGenerator
             return null;
         }
 
-        $publicationId = $this->cache->stagePublication($files);
+        // The build commits the revision after the locked base revision, so the payload is named for it up front.
+        $publicationId = $this->publications->stage(($revision ?? 0) + 1, $files);
 
         try {
-            $published = $connection->transaction(function () use (
+            $committed = $connection->transaction(function () use (
                 $connection,
                 $changes,
                 $revision,
@@ -145,24 +130,21 @@ class SitemapGenerator
                 $entryKeys,
                 $options,
                 $changedResults,
-                $files,
-            ): ?array {
+                $publicationId,
+            ): bool {
                 if (! $this->lockBuild($connection, $revision)) {
-                    return null;
+                    return false;
                 }
 
-                $revision = $this->snapshots->commitBuild(
-                    $connection,
-                    $entryKeys,
-                    $options,
-                    $fullVersion,
-                    $changedResults,
-                );
+                if ($this->snapshots->commitBuild($connection, $entryKeys, $options, $fullVersion, $changedResults) !== $publicationId->revision) {
+                    throw new LogicException('The sitemap snapshot revision does not match the staged publication.');
+                }
+
                 // Consumes only the captured changes, so changes recorded meanwhile stay pending.
                 $changes->consume($connection);
                 $this->snapshots->discardCandidateResults($connection);
 
-                return ['revision' => $revision, 'files' => $files];
+                return true;
             });
         } catch (Throwable $exception) {
             $this->cache->discardPublication($publicationId);
@@ -170,38 +152,13 @@ class SitemapGenerator
             throw $exception;
         }
 
-        if ($published === null) {
+        if (! $committed) {
             $this->cache->discardPublication($publicationId);
 
             return null;
         }
 
-        $previousPublicationId = null;
-
-        try {
-            $activated = $this->snapshots->whileRevisionIsCurrent(
-                $published['revision'],
-                function () use ($published, $publicationId, &$previousPublicationId): bool {
-                    $previousPublicationId = $this->cache->activatePublication($published['revision'], $publicationId);
-
-                    return true;
-                },
-            );
-        } catch (Throwable $exception) {
-            $this->cache->discardPublication($publicationId);
-
-            throw $exception;
-        }
-
-        if (! $activated) {
-            $this->cache->discardPublication($publicationId);
-
-            return null;
-        }
-
-        $this->cache->discardPublication($previousPublicationId);
-
-        return $published['files'];
+        return $this->cache->publish($publicationId) ? $files : null;
     }
 
     /**

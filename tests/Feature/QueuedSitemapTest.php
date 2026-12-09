@@ -25,7 +25,9 @@ use SkyRaptor\LaravelSitemap\Entries\EloquentSitemapEntry;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Models\PageModification;
 use SkyRaptor\LaravelSitemap\Models\SitemapChange;
+use SkyRaptor\LaravelSitemap\Services\CachedPublications;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
+use SkyRaptor\LaravelSitemap\Services\PublicationId;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 use SkyRaptor\LaravelSitemap\Services\SitemapFiles;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
@@ -59,13 +61,6 @@ it('queues a build and returns 503 until the first sitemap is available', functi
 
     $this->get('/sitemap.xml')->assertOk()
         ->assertHeader('Content-Type', 'application/xml')->assertSee('https://example.test/test', false);
-});
-
-it('still serves a legacy cached XML document', function (): void {
-    Cache::store('sitemap')->forever('sitemap.xml', '<old/>');
-
-    $this->get('/sitemap.xml')->assertOk()->assertHeader('Content-Type', 'application/xml')->assertContent('<old/>');
-    $this->get('/sitemap_0.xml')->assertNotFound();
 });
 
 it('records changes transactionally and generates the pending sitemap', function (): void {
@@ -411,7 +406,7 @@ it('restores a coherent sitemap when another build commits during the read', fun
     }
 });
 
-it('warms the runtime cache during recovery without queuing a rebuild', function (int|array|null $cached): void {
+it('warms the runtime cache during recovery without queuing a rebuild', function (int|string|array|null $cached): void {
     Queue::fake([GenerateSitemap::class]);
     Bus::dispatchNow(new GenerateSitemap);
     $published = $this->get('/sitemap.xml')->assertOk();
@@ -436,7 +431,8 @@ it('warms the runtime cache during recovery without queuing a rebuild', function
 })->with([
     'cache miss' => [null],
     'invalid cached publication' => [42],
-    'publication with a missing payload' => [['publication_id' => str_repeat('a', 32)]],
+    'publication with a missing payload' => ['1-'.str_repeat('a', 32)],
+    'publication of another revision' => ['2-'.str_repeat('a', 32)],
     'invalid cached root' => [['sitemap.xml' => ['invalid']]],
     'invalid cached child' => [['sitemap.xml' => '<outdated/>', 'sitemap_0.xml' => 42]],
 ]);
@@ -451,9 +447,9 @@ it('restores the committed snapshot during a rebuild before publishing the new o
 
         $readDuringBuild = false;
         $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/previous', false);
-        $pointer = Cache::store('sitemap')->get(SitemapSnapshotCache::CACHE_KEY);
-        expect($pointer['revision'])->toBe(1)
-            ->and(app(SitemapSnapshotCache::class)->payload($pointer['publication_id'])['sitemap.xml'])
+        $pointer = new PublicationId(Cache::store('sitemap')->get(SitemapSnapshotCache::CACHE_KEY));
+        expect($pointer->revision)->toBe(1)
+            ->and(app(CachedPublications::class)->read($pointer)['sitemap.xml'])
             ->toContain('https://example.test/previous');
 
         return 'https://example.test/current';
@@ -718,7 +714,7 @@ it('replaces an outdated publication left by a cache swap during recovery', func
 
     Bus::dispatchNow(new GenerateSitemap);
     $previousPointer = $cache->get(SitemapSnapshotCache::CACHE_KEY);
-    $previousPayloadKey = 'sitemap:publication:'.$previousPointer['publication_id'];
+    $previousPayloadKey = 'sitemap:publication:'.$previousPointer;
     $previousPayload = $cache->get($previousPayloadKey);
     $previousChunks = [];
     foreach ($previousPayload['files'] as $name => $metadata) {
@@ -1114,25 +1110,41 @@ it('writes entry data before locking the rebuild row that tracked writes update'
 it('removes cache publications that a killed build staged but never activated', function (): void {
     Queue::fake([GenerateSitemap::class]);
     $cache = app(SitemapSnapshotCache::class);
-    $abandoned = $cache->stagePublication(SitemapFiles::fromArray(['sitemap.xml' => '<abandoned/>']));
+    $publications = app(CachedPublications::class);
     Bus::dispatchNow(new GenerateSitemap);
+    $abandoned = $publications->stage(2, SitemapFiles::fromArray(['sitemap.xml' => '<abandoned/>']));
 
     $this->travel(30)->minutes();
-    $recent = $cache->stagePublication(SitemapFiles::fromArray(['sitemap.xml' => '<recent/>']));
+    $recent = $publications->stage(2, SitemapFiles::fromArray(['sitemap.xml' => '<recent/>']));
     $this->travel(31)->minutes();
     $this->artisan('sitemap:recover')->assertSuccessful();
 
-    expect($cache->payload($abandoned))->toBeNull()
-        ->and($cache->payload($recent)?->offsetGet('sitemap.xml'))->toBe('<recent/>');
+    expect($publications->read($abandoned))->toBeNull()
+        ->and($publications->read($recent)?->offsetGet('sitemap.xml'))->toBe('<recent/>');
 
     // The active publication is never removed, however old it is.
     $this->travel(1)->days();
     $this->artisan('sitemap:recover')->assertSuccessful();
 
-    expect($cache->payload($recent))->toBeNull()
+    expect($publications->read($recent))->toBeNull()
         ->and($cache->cached()?->files['sitemap.xml'])->toContain('https://example.test/test');
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/test', false);
     Queue::assertNothingPushed();
+});
+
+it('removes superseded cache publications as soon as a newer revision is published', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $publications = app(CachedPublications::class);
+    Bus::dispatchNow(new GenerateSitemap);
+    $superseded = $publications->stage(1, SitemapFiles::fromArray(['sitemap.xml' => '<superseded/>']));
+    $inFlight = $publications->stage(3, SitemapFiles::fromArray(['sitemap.xml' => '<in-flight/>']));
+
+    SitemapChanges::requestFullRebuild();
+    Bus::dispatchNow(new GenerateSitemap);
+
+    expect(app(SitemapSnapshotCache::class)->activePublicationId()?->revision)->toBe(2)
+        ->and($publications->read($superseded))->toBeNull()
+        ->and($publications->read($inFlight)?->offsetGet('sitemap.xml'))->toBe('<in-flight/>');
 });
 
 it('keeps a change pending when it commits after a build consumed a newer change', function (): void {
@@ -1315,7 +1327,7 @@ it('stages the sitemap payload outside the database publication transaction', fu
 
         if ($event->key === SitemapSnapshotCache::CACHE_KEY) {
             expect(DB::transactionLevel())->toBeGreaterThan(0)
-                ->and($event->value)->toHaveKeys(['revision', 'publication_id']);
+                ->and((new PublicationId($event->value))->revision)->toBe(1);
             $pointerWasActivated = true;
 
             return;
@@ -1499,7 +1511,7 @@ it('warms a missing payload even when the cache pointer is current', function ()
     Bus::dispatchNow(new GenerateSitemap);
     $cache = Cache::store('sitemap');
     $pointer = $cache->get(SitemapSnapshotCache::CACHE_KEY);
-    $cache->forget('sitemap:publication:'.$pointer['publication_id']);
+    $cache->forget('sitemap:publication:'.$pointer);
 
     $this->artisan('sitemap:recover')->assertSuccessful();
 
@@ -1515,7 +1527,7 @@ it('recovers missing or invalid chunks without publishing partial XML', function
     $previous = $this->get('/sitemap.xml')->assertOk()->getContent();
     $cache = Cache::store('sitemap');
     $pointer = $cache->get(SitemapSnapshotCache::CACHE_KEY);
-    $key = 'sitemap:publication:'.$pointer['publication_id'];
+    $key = 'sitemap:publication:'.$pointer;
 
     if ($damage === 'missing') {
         $cache->forget($key.':sitemap.xml:0');
@@ -1528,7 +1540,7 @@ it('recovers missing or invalid chunks without publishing partial XML', function
     }
 
     $this->get('/sitemap.xml')->assertOk()->assertContent($previous);
-    expect($cache->get(SitemapSnapshotCache::CACHE_KEY)['publication_id'])->not->toBe($pointer['publication_id']);
+    expect($cache->get(SitemapSnapshotCache::CACHE_KEY))->not->toBe($pointer);
     Queue::assertNotPushed(GenerateSitemap::class);
 })->with(['missing', 'corrupt', 'malformed manifest']);
 

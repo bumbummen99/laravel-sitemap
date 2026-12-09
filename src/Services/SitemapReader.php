@@ -12,6 +12,7 @@ class SitemapReader
 {
     public function __construct(
         private readonly SitemapSnapshotCache $cache,
+        private readonly CachedPublications $publications,
         private readonly LocalSitemapCopy $localCopy,
     ) {}
 
@@ -30,7 +31,7 @@ class SitemapReader
             return $file;
         }
 
-        $files = $this->cache->payload($publicationId, $filename);
+        $files = $this->publications->read($publicationId, $filename);
 
         if ($files === null) {
             return null;

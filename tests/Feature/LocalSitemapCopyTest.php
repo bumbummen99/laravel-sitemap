@@ -112,7 +112,7 @@ it('falls back to the cached payload when a local publication file disappears', 
     Bus::dispatchNow(new GenerateSitemap);
     $published = $this->get('/sitemap.xml')->assertOk()->getContent();
     $publication = Cache::store('sitemap')->get(SitemapSnapshotCache::CACHE_KEY);
-    $localFile = $this->localSitemapPath.DIRECTORY_SEPARATOR.$publication['publication_id'].DIRECTORY_SEPARATOR.'sitemap.xml';
+    $localFile = $this->localSitemapPath.DIRECTORY_SEPARATOR.$publication.DIRECTORY_SEPARATOR.'sitemap.xml';
 
     File::delete($localFile);
 

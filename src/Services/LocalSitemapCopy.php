@@ -17,8 +17,6 @@ class LocalSitemapCopy
 {
     private const string FILENAME_PATTERN = '/\Asitemap(_\d+)?\.xml\z/';
 
-    private const string PUBLICATION_PATTERN = '/\A[a-f0-9]{32}\z/';
-
     private const string HASH_PATTERN = '/\A[a-f0-9]{32}\z/';
 
     private const string MANIFEST_FILENAME = '.files.json';
@@ -28,7 +26,7 @@ class LocalSitemapCopy
     private const int ABANDONED_STAGING_SECONDS = 3600;
 
     /** @return PublishedFile|null The file, or null when it is unavailable in the local copy. */
-    public function read(string $publicationId, string $filename): ?PublishedFile
+    public function read(PublicationId $publicationId, string $filename): ?PublishedFile
     {
         $directory = $this->publicationDirectory($publicationId);
 
@@ -58,12 +56,8 @@ class LocalSitemapCopy
             : null;
     }
 
-    /**
-     * Best effort: serving never depends on the local copy.
-     *
-     * @param  SitemapFiles|array<string, string>  $files
-     */
-    public function install(string $publicationId, SitemapFiles|array $files): void
+    /** Best effort: serving never depends on the local copy. */
+    public function install(PublicationId $publicationId, SitemapFiles $files): void
     {
         $directory = $this->publicationDirectory($publicationId);
 
@@ -72,7 +66,6 @@ class LocalSitemapCopy
         }
 
         try {
-            $files = $files instanceof SitemapFiles ? $files : SitemapFiles::fromArray($files);
             clearstatcache(true, $directory);
 
             if (is_dir($directory)) {
@@ -127,7 +120,7 @@ class LocalSitemapCopy
         }
     }
 
-    /** @return array<string, string|null>|null File names with their content hashes, when known. */
+    /** @return array<string, string>|null File names with their content hashes. */
     private function manifest(string $directory): ?array
     {
         $contents = @file_get_contents($directory.DIRECTORY_SEPARATOR.self::MANIFEST_FILENAME);
@@ -146,19 +139,10 @@ class LocalSitemapCopy
             return null;
         }
 
-        // Copies installed before hashes were stored list only the file names.
-        if (array_is_list($files)) {
-            if (array_filter($files, is_string(...)) !== $files) {
-                return null;
-            }
-
-            $files = array_fill_keys($files, null);
-        }
-
         foreach ($files as $filename => $hash) {
             if (! is_string($filename)
                 || preg_match(self::FILENAME_PATTERN, $filename) !== 1
-                || ($hash !== null && (! is_string($hash) || preg_match(self::HASH_PATTERN, $hash) !== 1))) {
+                || ! is_string($hash) || preg_match(self::HASH_PATTERN, $hash) !== 1) {
                 return null;
             }
         }
@@ -212,15 +196,16 @@ class LocalSitemapCopy
 
         foreach (scandir($root) ?: [] as $name) {
             $path = $root.DIRECTORY_SEPARATOR.$name;
+            $publicationId = PublicationId::parse($name);
 
-            if (preg_match(self::PUBLICATION_PATTERN, $name) === 1) {
-                $publications[$path] = $path === $installed ? PHP_INT_MAX : (int) @filemtime($path);
+            if ($publicationId !== null) {
+                $publications[$path] = $path === $installed ? [PHP_INT_MAX, 0] : [$publicationId->revision, (int) @filemtime($path)];
             } elseif (str_starts_with($name, '.staging-') && (int) @filemtime($path) < time() - self::ABANDONED_STAGING_SECONDS) {
                 $this->deleteDirectory($path);
             }
         }
 
-        arsort($publications);
+        uasort($publications, static fn (array $a, array $b): int => $b <=> $a);
 
         foreach (array_slice(array_keys($publications), self::RETAINED_PUBLICATIONS) as $path) {
             $this->deleteDirectory($path);
@@ -243,15 +228,11 @@ class LocalSitemapCopy
         @rmdir($directory);
     }
 
-    private function publicationDirectory(string $publicationId): ?string
+    private function publicationDirectory(PublicationId $publicationId): ?string
     {
         $root = $this->root();
 
-        if ($root === null || preg_match(self::PUBLICATION_PATTERN, $publicationId) !== 1) {
-            return null;
-        }
-
-        return $root.DIRECTORY_SEPARATOR.$publicationId;
+        return $root === null ? null : $root.DIRECTORY_SEPARATOR.$publicationId->value;
     }
 
     private function root(): ?string

@@ -228,28 +228,6 @@ it('builds and restores a large sitemap within a 128 MiB PHP allocation budget',
         ->and($restorePeak)->toBeLessThan(128 * 1024 * 1024);
 });
 
-it('restores snapshots stored in previous URL data formats', function (string $urlData): void {
-    $this->loadSitemapMigrations();
-    $entry = new class extends SitemapEntry
-    {
-        public function getUrl(): string
-        {
-            return 'https://example.test/legacy';
-        }
-    };
-    app()->instance($entry::class, $entry);
-    config(['laravel-sitemap.cache_store' => 'array', 'laravel-sitemap.entries' => [$entry::class]]);
-    app(SitemapGenerator::class)->generate();
-
-    DB::table('sitemap_entry_results')->update(['url_data' => $urlData]);
-    Cache::store('array')->flush();
-
-    $this->get('/sitemap.xml')->assertOk()->assertSee('<loc>https://example.test/legacy</loc>', false);
-})->with([
-    'JSON array' => ['[{"url":"https://example.test/legacy","xml":"<url><loc>https://example.test/legacy</loc></url>"}]'],
-    'uncompressed records' => ["sitemap-fragments-v1\n".'["https://example.test/legacy","<url><loc>https://example.test/legacy</loc></url>"]'."\n"],
-]);
-
 it('streams a media-heavy split publication within 128 MiB with optional compression', function (bool $compression): void {
     $this->loadSitemapMigrations();
     $entry = new class implements SitemapEntryContract
@@ -353,15 +331,6 @@ it('stores bounded entry chunks and rejects incomplete or corrupted snapshots', 
 
     expect(fn () => RenderedEntry::fromStorage(null, $reference))->toThrow(RuntimeException::class);
 })->with([true, false])->with(['middle', 'trailing', 'corruption']);
-
-it('reads legacy compressed URL records before they are rebuilt into chunks', function (): void {
-    $url = 'https://example.test/legacy';
-    $xml = '<url><loc>'.$url.'</loc></url>';
-    $records = json_encode([$url, $xml], JSON_THROW_ON_ERROR)."\n";
-    $entry = RenderedEntry::fromStorage(null, "sitemap-fragments-v2\n".base64_encode(gzencode($records, 1))."\n");
-
-    expect(iterator_to_array($entry->fragments()))->toBe([$url => $xml]);
-})->skip(! function_exists('gzencode'), 'Reading compressed legacy snapshots requires zlib.');
 
 it('renders many small child sitemaps without retaining an open handle per file', function (): void {
     config(['laravel-sitemap.max_tags_per_sitemap' => 1]);

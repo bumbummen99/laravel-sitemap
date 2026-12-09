@@ -16,6 +16,9 @@ use SkyRaptor\LaravelSitemap\Contracts\TrackedSitemapEntry;
 
 class LaravelSitemap
 {
+    /** @var array<string, bool> Trait checks run on every tracked model event, so remember them. */
+    private array $usesTrait = [];
+
     public function __construct(private readonly Container $container) {}
 
     /** @return list<SitemapEntry> */
@@ -122,7 +125,7 @@ class LaravelSitemap
         }
 
         foreach ($models as $model) {
-            if (! in_array(TracksSitemapChanges::class, class_uses_recursive($model), true)) {
+            if (! $this->usesTrait($model, TracksSitemapChanges::class)) {
                 throw new LogicException("Tracked sitemap model {$model} must use ".TracksSitemapChanges::class.'.');
             }
         }
@@ -133,9 +136,14 @@ class LaravelSitemap
 
         foreach ($settingsClasses as $settingsClass) {
             if (! is_a($settingsClass, TrackedSettings::class, true)
-                || ! in_array(TracksSitemapSettings::class, class_uses_recursive($settingsClass), true)) {
+                || ! $this->usesTrait($settingsClass, TracksSitemapSettings::class)) {
                 throw new LogicException("Tracked settings {$settingsClass} must implement ".TrackedSettings::class.' and use '.TracksSitemapSettings::class.'.');
             }
         }
+    }
+
+    private function usesTrait(string $class, string $trait): bool
+    {
+        return $this->usesTrait[$class.'|'.$trait] ??= in_array($trait, class_uses_recursive($class), true);
     }
 }

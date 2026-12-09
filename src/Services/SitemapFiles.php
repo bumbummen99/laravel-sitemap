@@ -21,10 +21,10 @@ final class SitemapFiles implements ArrayAccess, Countable, IteratorAggregate
     /** @var array<string, TemporarySitemapStream> */
     private array $files = [];
 
-    /** @var array<string, string|null> Files of the publication that were not loaded, with known hashes. */
+    /** @var array<string, string> Hashes of publication files that were not loaded. */
     private array $expected = [];
 
-    /** @param array<string, string|null> $hashes */
+    /** @param array<string, string> $hashes */
     public function expect(array $hashes): void
     {
         $this->expected = $hashes;
@@ -61,7 +61,7 @@ final class SitemapFiles implements ArrayAccess, Countable, IteratorAggregate
         return array_keys($this->hashes());
     }
 
-    /** @return array<string, string|null> Content hashes, or null when unknown. */
+    /** @return array<string, string> */
     public function hashes(): array
     {
         $hashes = $this->expected;

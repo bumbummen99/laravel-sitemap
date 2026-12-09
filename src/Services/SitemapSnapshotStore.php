@@ -208,7 +208,6 @@ class SitemapSnapshotStore
 
         $referenced = [];
         foreach (['sitemap_entry_results', 'sitemap_entry_result_candidates'] as $table) {
-            // Filter in SQL so legacy inline entry data is never loaded into memory.
             foreach ($connection->table($table)->where('url_data', 'like', 'chunks:%')->pluck('url_data') as $data) {
                 $referenced[explode(':', $data)[1]] = true;
             }

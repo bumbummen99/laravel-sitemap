@@ -8,10 +8,10 @@ namespace SkyRaptor\LaravelSitemap\Services;
 final readonly class SitemapPublication
 {
     /**
-     * @param  string|null  $id  The cached publication, or null when the snapshot was served without caching it.
+     * @param  PublicationId|null  $id  The cached publication, or null when the snapshot was served without caching it.
      */
     public function __construct(
-        public ?string $id,
+        public ?PublicationId $id,
         public SitemapFiles $files,
     ) {}
 }

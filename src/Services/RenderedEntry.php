@@ -40,93 +40,58 @@ final readonly class RenderedEntry
             throw new RuntimeException('A stored sitemap entry has an invalid date.');
         }
 
+        $manifest = explode(':', $urlData);
+
+        if (count($manifest) !== 4 || $manifest[0] !== 'chunks'
+            || ! ctype_digit($manifest[2]) || (int) $manifest[2] < 1
+            || preg_match('/\A[a-f0-9]{32}\z/', $manifest[1]) !== 1
+            || preg_match('/\A[a-f0-9]{32}\z/', $manifest[3]) !== 1) {
+            throw new RuntimeException('A stored sitemap entry has an invalid chunk manifest.');
+        }
+        [, $id, $count, $hash] = $manifest;
         $stream = new TemporarySitemapStream;
+        $expected = 0;
 
-        if (str_starts_with($urlData, 'chunks:')) {
-            $manifest = explode(':', $urlData);
-
-            if (count($manifest) !== 4 || ! ctype_digit($manifest[2]) || (int) $manifest[2] < 1
-                || preg_match('/\A[a-f0-9]{32}\z/', $manifest[1]) !== 1
-                || preg_match('/\A[a-f0-9]{32}\z/', $manifest[3]) !== 1) {
-                throw new RuntimeException('A stored sitemap entry has an invalid chunk manifest.');
-            }
-            [, $id, $count, $hash] = $manifest;
-            $expected = 0;
-
-            foreach (DB::connection($connection)->table('sitemap_entry_chunks')->useWritePdo()
-                ->where('entry_id', $id)->orderBy('position')->lazy(1) as $chunk) {
-                if ((int) $chunk->position !== $expected++) {
-                    throw new RuntimeException('A stored sitemap entry has missing chunks.');
-                }
-
-                $data = base64_decode($chunk->data, true);
-
-                if ($data === false) {
-                    throw new RuntimeException('A stored sitemap chunk has invalid data.');
-                }
-
-                if ($chunk->compressed) {
-                    if (! function_exists('gzdecode')) {
-                        throw new RuntimeException('Install zlib to read compressed sitemap snapshots.');
-                    }
-
-                    $data = @gzdecode($data, TemporarySitemapStream::CHUNK_BYTES);
-
-                    if ($data === false) {
-                        throw new RuntimeException('A stored sitemap chunk cannot be decompressed.');
-                    }
-                }
-
-                $stream->append($data);
+        foreach (DB::connection($connection)->table('sitemap_entry_chunks')->useWritePdo()
+            ->where('entry_id', $id)->orderBy('position')->lazy(1) as $chunk) {
+            if ((int) $chunk->position !== $expected++) {
+                throw new RuntimeException('A stored sitemap entry has missing chunks.');
             }
 
-            if ($expected !== (int) $count || $stream->hash() !== $hash) {
-                throw new RuntimeException('A stored sitemap entry has incomplete or invalid chunks.');
-            }
-
-            return new self($date, $stream, $id);
+            $stream->append(self::decodeChunk($chunk->data, (bool) $chunk->compressed));
         }
 
-        if (str_starts_with($urlData, "sitemap-fragments-v1\n")) {
-            $stream->append(substr($urlData, strlen("sitemap-fragments-v1\n")));
-        } elseif (str_starts_with($urlData, "sitemap-fragments-v2\n")) {
-            if (! function_exists('gzdecode')) {
-                throw new RuntimeException('Install zlib to read compressed sitemap snapshots.');
-            }
-
-            foreach (explode("\n", substr($urlData, strlen("sitemap-fragments-v2\n"))) as $line) {
-                if ($line === '') {
-                    continue;
-                }
-
-                $compressed = base64_decode($line, true);
-                $data = $compressed === false ? false : @gzdecode($compressed);
-
-                if ($data === false) {
-                    throw new RuntimeException('A stored sitemap entry has an invalid compressed block.');
-                }
-
-                $stream->append($data);
-            }
-        } else {
-            $urls = json_decode($urlData, true, flags: JSON_THROW_ON_ERROR);
-
-            if (! is_array($urls) || ! array_is_list($urls)) {
-                throw new RuntimeException('A stored sitemap entry is invalid.');
-            }
-
-            foreach ($urls as $url) {
-                if (! is_array($url) || ! is_string($url['url'] ?? null) || ! is_string($url['xml'] ?? null)) {
-                    throw new RuntimeException('A stored sitemap entry has invalid URL data.');
-                }
-
-                $stream->append(json_encode([$url['url'], $url['xml']], JSON_THROW_ON_ERROR)."\n");
-            }
+        if ($expected !== (int) $count || $stream->hash() !== $hash) {
+            throw new RuntimeException('A stored sitemap entry has incomplete or invalid chunks.');
         }
-
         $stream->seal();
 
-        return new self($date, $stream, bin2hex(random_bytes(16)));
+        return new self($date, $stream, $id);
+    }
+
+    private static function decodeChunk(string $encoded, bool $compressed): string
+    {
+        $data = base64_decode($encoded, true);
+
+        if ($data === false) {
+            throw new RuntimeException('A stored sitemap chunk has invalid data.');
+        }
+
+        if (! $compressed) {
+            return $data;
+        }
+
+        if (! function_exists('gzdecode')) {
+            throw new RuntimeException('Install zlib to read compressed sitemap snapshots.');
+        }
+
+        $data = @gzdecode($data, TemporarySitemapStream::CHUNK_BYTES);
+
+        if ($data === false) {
+            throw new RuntimeException('A stored sitemap chunk cannot be decompressed.');
+        }
+
+        return $data;
     }
 
     /** @return iterable<string, string> */
