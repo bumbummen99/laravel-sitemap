@@ -676,6 +676,37 @@ it('recovers a failed cache publication using the committed entry results', func
     Queue::assertNotPushed(GenerateSitemap::class);
 });
 
+it('republishes a committed sitemap when the job retries after a failed cache publication', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $url = 'https://example.test/previous';
+    $entry = new CallbackSitemapEntry(function () use (&$url): string {
+        return $url;
+    });
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+
+    Bus::dispatchNow(new GenerateSitemap);
+    $this->get('/sitemap.xml')->assertOk();
+    $url = 'https://example.test/current';
+    SitemapChanges::record([$entry->modificationPage()]);
+    $job = Queue::pushed(GenerateSitemap::class)->sole();
+
+    Event::listen(WritingKey::class, static function (WritingKey $event): void {
+        if ($event->storeName === 'sitemap' && $event->key === SitemapSnapshotCache::CACHE_KEY) {
+            throw new RuntimeException('Sitemap cache is unavailable.');
+        }
+    });
+
+    expect(fn () => Bus::dispatchNow($job))->toThrow(RuntimeException::class, 'Sitemap cache is unavailable.');
+    Event::forget(WritingKey::class);
+    $revision = DB::table('sitemap_snapshots')->value('revision');
+
+    Bus::dispatchNow($job);
+
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/current', false);
+    expect(DB::table('sitemap_snapshots')->value('revision'))->toBe($revision);
+});
+
 it('omits lastmod until an entry knows its modification date', function (): void {
     Queue::fake([GenerateSitemap::class]);
     $entry = new CallbackSitemapEntry(fn (): string => 'https://example.test/callback');

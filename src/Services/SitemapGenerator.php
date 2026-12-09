@@ -42,7 +42,8 @@ class SitemapGenerator
     }
 
     /**
-     * Generate pending work for a queued job without waiting for another build.
+     * Generate pending work for a queued job without waiting for another build. Without pending
+     * work, republish the committed snapshot if an earlier attempt failed to activate it.
      *
      * @return bool False only when another process currently holds the generation lock.
      */
@@ -53,6 +54,8 @@ class SitemapGenerator
         return $this->cache->generationLock()->get(function () use ($connection): bool {
             if (SitemapChange::hasPending() || $this->snapshots->publishedRevision() === null) {
                 $this->generateLocked($connection);
+            } else {
+                $this->cache->reconcileIfStale();
             }
 
             return true;

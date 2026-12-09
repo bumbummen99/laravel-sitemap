@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Random\Randomizer;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
@@ -30,14 +31,21 @@ while (! is_file($stopFile)) {
                 continue;
             }
 
-            $post = SitemapTestModel::query()->where('id', '>=', $random->getInt(1, (int) SitemapTestModel::query()->max('id')))->first();
+            // The crawl asserts lastmod never regresses, so a post's updated_at must not either: lock
+            // the post against concurrent writers, and do not follow the wall clock if it steps back.
+            $post = SitemapTestModel::query()->where('id', '>=', $random->getInt(1, (int) SitemapTestModel::query()->max('id')))->lockForUpdate()->first();
+            Date::setTestNow($post === null ? null : Date::now()->max($post->updated_at));
 
-            match (true) {
-                $post === null => null,
-                $roll <= 80 => $post->touch(),
-                $roll <= 92 => $post->update(['published' => ! $post->published]),
-                default => $post->delete(),
-            };
+            try {
+                match (true) {
+                    $post === null => null,
+                    $roll <= 80 => $post->touch(),
+                    $roll <= 92 => $post->update(['published' => ! $post->published]),
+                    default => $post->delete(),
+                };
+            } finally {
+                Date::setTestNow();
+            }
         }
     }, attempts: 5);
 

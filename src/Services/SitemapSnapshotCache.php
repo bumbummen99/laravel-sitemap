@@ -179,6 +179,14 @@ class SitemapSnapshotCache
         });
     }
 
+    /** Reconcile only when the pointer does not name the committed revision, e.g. after a failed publication. */
+    public function reconcileIfStale(): void
+    {
+        if ($this->storedPointer()?->revision !== $this->snapshots->publishedRevision()) {
+            $this->reconcile();
+        }
+    }
+
     private function restoreFromSnapshot(): ?SitemapPublication
     {
         $published = $this->snapshots->restorePublishedFiles();
