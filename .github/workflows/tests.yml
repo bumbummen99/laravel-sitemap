@@ -150,7 +150,13 @@ jobs:
           composer run prepare
 
       - name: PHPStan
+        if: runner.os != 'Windows'
         run: composer analyse
+
+      # Temporary: remove once Larastan isolates manifest caches per worker (see phpstan.windows.neon.dist).
+      - name: PHPStan (Windows)
+        if: runner.os == 'Windows'
+        run: composer analyse -- --configuration=phpstan.windows.neon.dist
 
       - name: Test Suite
         if: runner.os != 'Windows'

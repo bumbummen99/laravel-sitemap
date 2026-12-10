@@ -7,6 +7,7 @@
 /tests              export-ignore
 /phpunit.xml.dist   export-ignore
 /phpstan.neon.dist  export-ignore
+/phpstan.windows.neon.dist export-ignore
 /pint.json          export-ignore
 /testbench.yaml     export-ignore
 /workbench          export-ignore

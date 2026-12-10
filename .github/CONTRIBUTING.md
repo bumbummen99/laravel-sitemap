@@ -113,6 +113,11 @@ composer test
 CI runs lint and type coverage once on PHP 8.5 and Laravel 13 with Pest 5
 and type-coverage plugin 5.0.1 or newer, which includes the cache-locking fix.
 PHPStan and the test suite still run across the full compatibility matrix.
+On Windows, CI uses `composer analyse -- --configuration=phpstan.windows.neon.dist`
+to limit PHPStan to one worker, avoiding concurrent writes to Testbench's shared
+service manifest. Linux analysis remains parallel. This is a temporary workaround
+that can be removed once the upstream Larastan fix is released (see the note in
+`phpstan.windows.neon.dist`).
 The type-coverage threshold remains 100%. A separate job with MySQL 8 and Redis runs the full
 test suite serially against Laravel 13.
 
