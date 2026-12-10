@@ -39,7 +39,6 @@ use SkyRaptor\LaravelSitemap\Services\SitemapFiles;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotStore;
-use SkyRaptor\LaravelSitemap\Support\PageCache;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\CallbackSitemapEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapPostsEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestEntry;
@@ -997,10 +996,9 @@ it('re-assembles only the child sitemap whose URLs an emptied entry removed', fu
         ->assertSee('https://example.test/remaining/3', false)->assertSee('https://example.test/remaining/4', false);
 });
 
-it('does not invalidate the page cache or queue a build for a rolled back change', function (): void {
+it('does not retain sitemap changes or queue a build for a rolled back change', function (): void {
     Queue::fake([GenerateSitemap::class]);
     Bus::dispatchNow(new GenerateSitemap);
-    PageCache::remember('test', 'page', ['pages'], fn () => 'before');
 
     DB::beginTransaction();
 
@@ -1010,7 +1008,7 @@ it('does not invalidate the page cache or queue a build for a rolled back change
         DB::rollBack();
     }
 
-    expect(PageCache::remember('test', 'page', ['pages'], fn () => 'after'))->toBe('before');
+    $this->assertDatabaseCount('sitemap_changes', 0);
     $this->artisan('sitemap:recover')->assertSuccessful();
     Queue::assertNotPushed(GenerateSitemap::class);
 });
@@ -1043,7 +1041,6 @@ it('uses tracked model dates on cold start and recorded dates thereafter', funct
 it('allows a caller to roll back an observed model save', function (): void {
     Queue::fake([GenerateSitemap::class]);
     Bus::dispatchNow(new GenerateSitemap);
-    PageCache::remember('test', 'page', ['pages'], fn () => 'before');
 
     DB::beginTransaction();
 
@@ -1053,37 +1050,10 @@ it('allows a caller to roll back an observed model save', function (): void {
         DB::rollBack();
     }
 
-    expect(SitemapTestModel::query()->whereKey($model->getKey())->exists())->toBeFalse()
-        ->and(PageCache::remember('test', 'page', ['pages'], fn () => 'after'))->toBe('before');
+    expect(SitemapTestModel::query()->whereKey($model->getKey())->exists())->toBeFalse();
+    $this->assertDatabaseCount('sitemap_changes', 0);
     $this->artisan('sitemap:recover')->assertSuccessful();
     Queue::assertNotPushed(GenerateSitemap::class);
-});
-
-it('makes a late stale page cache write inaccessible after a change', function (): void {
-    Queue::fake([GenerateSitemap::class]);
-    $inFlight = PageCache::remember('test', 'page', ['pages'], function (): string {
-        SitemapChanges::record(['test']);
-
-        return 'stale';
-    });
-    expect($inFlight)->toBe('stale')
-        ->and(PageCache::remember('test', 'page', ['pages'], fn () => 'fresh'))->toBe('fresh');
-    Queue::assertPushed(GenerateSitemap::class);
-});
-
-it('keeps cached values for different pages separate even when revisions match', function (): void {
-    Queue::fake([GenerateSitemap::class]);
-    $rememberTitle = fn (string $page, string $title): string => PageCache::remember(
-        $page, 'title', ['pages'], fn (): string => $title,
-    );
-
-    expect($rememberTitle('blog', 'Blog'))->toBe('Blog')
-        ->and($rememberTitle('news', 'News'))->toBe('News');
-
-    SitemapChanges::record(['blog']);
-
-    expect($rememberTitle('blog', 'Blog updated'))->toBe('Blog updated')
-        ->and($rememberTitle('news', 'Uncached news'))->toBe('News');
 });
 
 it('publishes a build and keeps a concurrent change pending for the next one', function (): void {
@@ -1839,7 +1809,7 @@ it('records a durable rebuild when generation is requested', function (): void {
     Queue::assertPushed(GenerateSitemap::class);
 });
 
-it('invalidates only pages referencing a changed media item', function (): void {
+it('records sitemap changes only for pages referencing a changed media item', function (): void {
     Queue::fake([GenerateSitemap::class]);
     $entry = new class extends SitemapTestEntry
     {
@@ -1857,19 +1827,12 @@ it('invalidates only pages referencing a changed media item', function (): void 
     };
     config(['laravel-sitemap.entries' => [$entry::class, $unrelatedEntry::class]]);
 
-    $readPage = static fn (string $page, string $content): string => PageCache::remember(
-        $page, "fixture:{$page}", ['pages'], fn () => $content,
-    );
-    $readPage('test', 'before');
-    $readPage('other', 'before');
-
     app(LaravelSitemap::class)->mediaChanged(17);
-    expect($readPage('test', 'after'))->toBe('before');
+    $this->assertDatabaseCount('sitemap_changes', 0);
     Queue::assertNotPushed(GenerateSitemap::class);
 
     app(LaravelSitemap::class)->mediaChanged(42);
-    expect($readPage('test', 'after'))->toBe('after')
-        ->and($readPage('other', 'after'))->toBe('before');
+    expect(DB::table('sitemap_changes')->pluck('page')->all())->toBe(['test']);
     Queue::assertPushed(GenerateSitemap::class);
 });
 

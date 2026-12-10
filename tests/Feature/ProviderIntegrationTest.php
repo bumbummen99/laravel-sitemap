@@ -11,7 +11,6 @@ use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
-use SkyRaptor\LaravelSitemap\Support\PageCache;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapPostsEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
 use SkyRaptor\LaravelSitemap\Tests\TestCase;
@@ -104,12 +103,11 @@ class ProviderIntegrationTest extends TestCase
         }
 
         Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
-        PageCache::remember('posts', 'posts-page', ['pages'], fn () => 'published');
 
         Queue::fake([GenerateSitemap::class]);
         $model->save();
 
-        $this->assertSame('published', PageCache::remember('posts', 'posts-page', ['pages'], fn () => 'invalidated'));
+        $this->assertDatabaseCount('sitemap_changes', 0);
         $this->artisan('sitemap:recover')->assertSuccessful();
         Queue::assertNotPushed(GenerateSitemap::class);
     }
@@ -126,7 +124,6 @@ class ProviderIntegrationTest extends TestCase
         $model = SitemapTestModel::withoutEvents(fn () => SitemapTestModel::query()->create(['published' => true]));
         Bus::dispatchNow(new GenerateSitemap);
         Queue::fake([GenerateSitemap::class]);
-        PageCache::remember('posts', 'posts-page', ['pages'], fn () => 'before');
 
         $fail = static function (): never {
             throw new RuntimeException('Model change failed.');
@@ -143,7 +140,7 @@ class ProviderIntegrationTest extends TestCase
         expect($change)->toThrow(RuntimeException::class, 'Model change failed.');
 
         $this->assertTrue(SitemapTestModel::query()->whereKey($model->getKey())->where('published', true)->exists());
-        $this->assertSame('before', PageCache::remember('posts', 'posts-page', ['pages'], fn () => 'after'));
+        $this->assertDatabaseCount('sitemap_changes', 0);
         $this->artisan('sitemap:recover')->assertSuccessful();
         Queue::assertNotPushed(GenerateSitemap::class);
     }
