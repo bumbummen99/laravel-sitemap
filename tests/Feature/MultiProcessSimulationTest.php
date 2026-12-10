@@ -7,7 +7,6 @@ use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\Response;
 use Illuminate\Process\InvokedProcess;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
@@ -18,6 +17,7 @@ use Random\Randomizer;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotStore;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
+use SkyRaptor\LaravelSitemap\Tests\Simulation\SimulatedTraffic;
 use SkyRaptor\LaravelSitemap\Tests\Simulation\SimulationEnvironment;
 use Symfony\Component\Finder\SplFileInfo;
 
@@ -25,18 +25,22 @@ use Symfony\Component\Finder\SplFileInfo;
  * The production topology as real, concurrent operating system processes sharing one MySQL
  * server and one cache server (Redis with SITEMAP_TEST_REDIS=1, otherwise the database cache
  * store): PHP web servers with their own local copies, queue workers, a scheduler running
- * recovery and authors editing posts, while this test crawls every frontend. Mid-run, workers
- * are killed or frozen in the middle of a build, builds crash, the cache server loses its data,
- * a container loses its disk, a frontend joins and a deploy restarts every worker.
+ * recovery, authors editing posts and crawlers reading sitemaps as often as
+ * SITEMAP_SIMULATION_USERS concurrent users (one million by default) do, in real time, while
+ * this test crawls every frontend. Workers are killed or frozen in the middle of a build,
+ * builds crash, the cache server loses its data, a container loses its disk, a frontend joins
+ * and a deploy restarts every worker. Each failure follows as soon as the fleet has published
+ * a newer sitemap after the previous one, so nothing waits on a fixed schedule.
  *
  * Killed and frozen workers keep the build lock until its TTL expires; the test releases it
- * right away instead of waiting two minutes. Set SITEMAP_SIMULATION_SECONDS for longer soak
- * runs and SITEMAP_SIMULATION_REPORT=1 to print what happened.
+ * right away instead of waiting two minutes. Set SITEMAP_SIMULATION_SECONDS to keep the
+ * traffic going for longer soak runs and SITEMAP_SIMULATION_REPORT=1 to print what happened.
  */
 
 it('serves fresh and consistent sitemaps from a fleet of concurrent processes', function (): void {
     $run = $this->localSitemapPath;
-    $busySeconds = max(10, (int) (getenv('SITEMAP_SIMULATION_SECONDS') ?: 30));
+    $soakSeconds = (int) getenv('SITEMAP_SIMULATION_SECONDS');
+    $users = SimulatedTraffic::users();
     $random = new Randomizer(new Mt19937);
     File::ensureDirectoryExists($run.DIRECTORY_SEPARATOR.SimulationEnvironment::BUILDING_DIRECTORY);
     File::ensureDirectoryExists($run.DIRECTORY_SEPARATOR.SimulationEnvironment::LOG_DIRECTORY);
@@ -72,7 +76,7 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
         $table->string('owner');
         $table->integer('expiration')->index();
     });
-    Cache::store('simulation')->flush();
+    sitemapCacheStore()->flush();
 
     $now = now();
     DB::table('sitemap_test_models')->insert(array_map(
@@ -81,10 +85,13 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
     ));
 
     $stats = [
-        'author writes' => 0, 'crawled files' => 0, 'children gone mid-crawl' => 0, 'oldest pending change (s)' => 0,
-        'most waiting jobs' => 0, 'recoveries' => 0, 'worker restarts' => 0, 'killed builds' => 0,
-        'frozen builds' => 0, 'frozen publications' => 0, 'crashed builds' => 0, 'cache losses' => 0, 'disk losses' => 0, 'deploys' => 0,
-        'seconds to converge' => 0.0,
+        'users' => $users, 'busy seconds' => 0.0, 'writes' => 0, 'writes per second' => 0.0,
+        'target writes per second' => round(SimulatedTraffic::writesPerSecond($users)), 'write spikes' => 0, 'reads' => 0,
+        'reads per second' => 0.0, 'target reads per second' => round(SimulatedTraffic::readsPerSecond($users)),
+        'read requests' => 0, 'children gone mid-read' => 0, 'crawled files' => 0, 'children gone mid-crawl' => 0,
+        'oldest pending change (s)' => 0, 'most waiting jobs' => 0, 'recoveries' => 0, 'worker restarts' => 0,
+        'killed builds' => 0, 'frozen builds' => 0, 'frozen publications' => 0, 'crashed builds' => 0, 'cache losses' => 0,
+        'disk losses' => 0, 'interrupted local copy installs' => 0, 'deploys' => 0, 'seconds to converge' => 0.0,
     ];
 
     $simulation = dirname(__DIR__).DIRECTORY_SEPARATOR.'Simulation'.DIRECTORY_SEPARATOR;
@@ -99,14 +106,17 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
 
     /** @var list<array{url: string, copy: string}> $frontends */
     $frontends = [];
-    $addFrontend = function () use (&$frontends, $start, $run, $simulation): void {
+    // Crawlers find the frontends here.
+    $frontendsFile = $run.DIRECTORY_SEPARATOR.'frontends';
+    $addFrontend = function () use (&$frontends, $start, $run, $simulation, $frontendsFile): void {
         $socket = stream_socket_server('tcp://127.0.0.1:0');
         $this->assertIsResource($socket);
         $address = (string) stream_socket_get_name($socket, false);
         fclose($socket);
         $copy = $run.DIRECTORY_SEPARATOR.'frontend-'.count($frontends);
         $start(
-            [PHP_BINARY, '-S', $address, $simulation.'server.php'],
+            // Like PHP-FPM, keep compiled scripts in OPcache across requests.
+            [PHP_BINARY, '-d', 'opcache.enable_cli=1', '-S', $address, $simulation.'server.php'],
             ['PHP_CLI_SERVER_WORKERS' => '4', 'SITEMAP_SIMULATION_LOCAL_COPY' => $copy],
         );
 
@@ -116,6 +126,8 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
         }
 
         $frontends[] = ['url' => 'http://'.$address, 'copy' => $copy];
+        File::put($frontendsFile.'.tmp', implode(PHP_EOL, array_column($frontends, 'url')));
+        File::move($frontendsFile.'.tmp', $frontendsFile);
     };
 
     /** @var array<int, InvokedProcess> $workers */
@@ -159,13 +171,16 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
         }
     };
 
-    $buildingWorker = function () use (&$workers, $run): InvokedProcess {
+    /** @return array{InvokedProcess, string} A worker holding a build that has read its data, and the marker that releases it. */
+    $holdBuild = function () use (&$workers, $run): array {
+        touch($run.DIRECTORY_SEPARATOR.SimulationEnvironment::HOLD_TRIGGER);
+
         for ($attempt = 0; $attempt < 1500; $attempt++) {
             foreach (File::files($run.DIRECTORY_SEPARATOR.SimulationEnvironment::BUILDING_DIRECTORY) as $marker) {
                 $worker = $workers[(int) $marker->getFilename()] ?? null;
 
                 if ($worker?->running()) {
-                    return $worker;
+                    return [$worker, $marker->getPathname()];
                 }
             }
 
@@ -210,6 +225,7 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
 
     /** @var array<string, int> $newestLastModified Lastmod per URL, from responses that completed. */
     $newestLastModified = [];
+    $lostCopy = null;
     $published = false;
     /**
      * Crawl every frontend concurrently. Without quiescence, a newer publication may land between
@@ -327,35 +343,48 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
             $startWorker();
         }
         $stopFile = $run.DIRECTORY_SEPARATOR.'stop';
+        $traffic = ['SITEMAP_SIMULATION_STOP' => $stopFile, 'SITEMAP_SIMULATION_USERS' => (string) $users];
         /** @var list<InvokedProcess> $authors */
         $authors = [];
-        for ($author = 0; $author < 6; $author++) {
-            $authors[] = $start([PHP_BINARY, $simulation.'author.php'], ['SITEMAP_SIMULATION_STOP' => $stopFile], quiet: false);
+        for ($author = 0; $author < 4; $author++) {
+            $authors[] = $start([PHP_BINARY, $simulation.'author.php'], [...$traffic, 'SITEMAP_SIMULATION_AUTHORS' => '4'], quiet: false);
         }
+        $reader = $start([PHP_BINARY, $simulation.'reader.php'], [
+            ...$traffic,
+            'SITEMAP_SIMULATION_FRONTENDS' => $frontendsFile,
+            'SITEMAP_SIMULATION_READ_CONCURRENCY' => '32',
+        ], quiet: false);
 
         $crashTrigger = $run.DIRECTORY_SEPARATOR.SimulationEnvironment::CRASH_TRIGGER;
+        $crash = function () use (&$stats, $crashTrigger, $superviseWorkers): void {
+            touch($crashTrigger);
+
+            for ($attempt = 0; file_exists($crashTrigger); $attempt++) {
+                $this->assertLessThan(600, $attempt, 'No build ran after a crash was requested');
+                usleep(50_000);
+                $superviseWorkers();
+            }
+            $stats['crashed builds']++;
+        };
         $events = [
-            [0.15, function () use (&$stats, $crashTrigger): void {
-                touch($crashTrigger);
-                $stats['crashed builds']++;
-            }],
-            [0.25, function () use (&$stats, &$expectedExits, $buildingWorker, $expireBuildLock, $run): void {
-                $worker = $buildingWorker();
+            'crashed build' => $crash,
+            'killed build' => function () use (&$stats, &$expectedExits, $holdBuild, $expireBuildLock): void {
+                [$worker, $marker] = $holdBuild();
                 // The process forgets its id once it has exited.
-                $pid = (int) $worker->id();
-                $expectedExits[$pid] = true;
+                $expectedExits[(int) $worker->id()] = true;
                 $worker->signal(SIGKILL);
                 $worker->wait();
                 $expireBuildLock();
-                File::delete($run.DIRECTORY_SEPARATOR.SimulationEnvironment::BUILDING_DIRECTORY.DIRECTORY_SEPARATOR.$pid);
+                File::delete($marker);
                 $stats['killed builds']++;
-            }],
-            [0.4, function () use (&$stats, $buildingWorker, $expireBuildLock, $publishedRevision): void {
+            },
+            'frozen build' => function () use (&$stats, $holdBuild, $expireBuildLock, $publishedRevision): void {
                 // The frozen build has read its data; a newer build publishes before it resumes.
-                $worker = $buildingWorker();
+                [$worker, $marker] = $holdBuild();
                 $worker->signal(SIGSTOP);
 
                 try {
+                    File::delete($marker);
                     $revision = $publishedRevision();
                     $expireBuildLock();
 
@@ -367,8 +396,8 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
                     $worker->signal(SIGCONT);
                 }
                 $stats['frozen builds']++;
-            }],
-            [0.45, function () use (&$stats, $run, $expireBuildLock, $publishedRevision, $activeRevision): void {
+            },
+            'frozen publication' => function () use (&$stats, $run, $expireBuildLock, $publishedRevision, $activeRevision): void {
                 // A build has committed its revision but not switched over; a newer build publishes first.
                 $frozen = $run.DIRECTORY_SEPARATOR.SimulationEnvironment::FROZEN_PUBLICATION;
                 touch($run.DIRECTORY_SEPARATOR.SimulationEnvironment::FREEZE_TRIGGER);
@@ -397,46 +426,72 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
                     $this->assertGreaterThanOrEqual($newest, $activeRevision() ?: $newest, 'A frozen build published over a newer sitemap');
                 }
                 $stats['frozen publications']++;
-            }],
-            [0.5, $addFrontend],
-            [0.55, function () use (&$stats): void {
-                Cache::store('simulation')->flush();
+            },
+            'added frontend' => $addFrontend,
+            'cache loss' => function () use (&$stats): void {
+                sitemapCacheStore()->flush();
                 $stats['cache losses']++;
-            }],
-            [0.6, function () use (&$stats, $crashTrigger): void {
-                touch($crashTrigger);
-                $stats['crashed builds']++;
-            }],
-            [0.65, function () use (&$stats, &$frontends, $random): void {
-                File::deleteDirectory($frontends[$random->getInt(0, count($frontends) - 1)]['copy']);
+            },
+            'second crashed build' => $crash,
+            'disk loss' => function () use (&$stats, &$frontends, &$lostCopy, $random): void {
+                $lostCopy = $frontends[$random->getInt(0, count($frontends) - 1)]['copy'];
+                File::deleteDirectory($lostCopy);
                 $stats['disk losses']++;
-            }],
-            [0.75, function () use (&$stats, $start, $simulation): void {
+            },
+            'deploy' => function () use (&$stats, $start, $simulation): void {
                 $this->assertTrue($start([PHP_BINARY, $simulation.'artisan.php', 'queue:restart'])->wait()->successful());
                 $stats['deploys']++;
-            }],
+            },
         ];
 
-        $startedAt = microtime(true);
-        while (($elapsed = (microtime(true) - $startedAt) / $busySeconds) < 1) {
-            if ($events !== [] && $elapsed >= $events[0][0]) {
-                [, $event] = array_shift($events);
-                $event();
-            }
-
+        // Each failure follows once the fleet has published past the previous one; the first, once it served a sitemap.
+        $recovering = 'first publication';
+        $recoveredPast = 0;
+        $recoveringSince = $startedAt = microtime(true);
+        while ($recovering !== null || $events !== [] || microtime(true) - $startedAt < $soakSeconds) {
             $superviseWorkers();
             $schedule();
             $crawl();
             $sample();
+
+            if ($recovering !== null && $activeRevision() > $recoveredPast) {
+                $recovering = null;
+            }
+
+            if ($recovering !== null) {
+                $this->assertLessThan(30, microtime(true) - $recoveringSince, "The fleet did not publish a newer sitemap after the {$recovering}");
+
+                continue;
+            }
+
+            if ($events !== []) {
+                $recovering = (string) array_key_first($events);
+                array_shift($events)();
+                $recoveredPast = max($publishedRevision() ?? 0, $activeRevision());
+                $recoveringSince = microtime(true);
+            }
         }
+        $stats['busy seconds'] = round(microtime(true) - $startedAt, 1);
 
         touch($stopFile);
         foreach ($authors as $author) {
             $result = $author->wait();
             $this->assertTrue($result->successful(), 'An author failed: '.$result->errorOutput());
-            $stats['author writes'] += (int) $result->output();
+            ['writes' => $writes, 'spikes' => $spikes] = json_decode($result->output(), true, flags: JSON_THROW_ON_ERROR);
+            $stats['writes'] += $writes;
+            $stats['write spikes'] += $spikes;
         }
-        $this->assertFileDoesNotExist($crashTrigger, 'No build ran after a crash was requested');
+
+        $result = $reader->wait();
+        $this->assertTrue($result->successful(), 'The crawlers failed: '.$result->errorOutput());
+        $reads = json_decode($result->output(), true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame(0, $reads['failures'], 'Crawlers got broken responses: '.implode(PHP_EOL, [...$reads['last failures'], ...array_slice($loggedErrors(), -3)]));
+        $this->assertGreaterThan(0, $reads['served'], 'No crawler was served a sitemap');
+        $stats['reads'] = $reads['reads'];
+        $stats['read requests'] = $reads['requests'];
+        $stats['children gone mid-read'] = $reads['gone'];
+        $stats['writes per second'] = round($stats['writes'] / $stats['busy seconds']);
+        $stats['reads per second'] = round($stats['reads'] / $stats['busy seconds']);
 
         // Quiet down: every frontend must converge on the database within a minute.
         $quietSince = microtime(true);
@@ -487,7 +542,7 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
 
     $active = app(SitemapSnapshotCache::class)->activePublicationId();
     expect($active?->revision)->toBe($publishedRevision())
-        ->and(array_keys(Cache::store('simulation')->get('sitemap:publications', [])))->toBe([$active?->value]);
+        ->and(array_keys(sitemapCacheStore()->get('sitemap:publications') ?? []))->toBe([$active?->value]);
 
     foreach ($frontends as $frontend) {
         $copies = File::directories($frontend['copy']);
@@ -495,7 +550,11 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
             ->and(array_filter($copies, static fn (string $copy): bool => str_starts_with(basename($copy), '.staging-')))->toBe([]);
     }
 
-    expect($loggedErrors())->toBe(array_fill(0, $stats['crashed builds'], SimulationEnvironment::CRASH));
+    // Installing a local copy is best effort: a server reports it when its disk vanishes mid-install, and serves on.
+    $interruptedInstalls = array_filter($loggedErrors(), static fn (string $error): bool => str_contains($error, "[{$lostCopy}]")
+        || str_contains($error, '['.$lostCopy.DIRECTORY_SEPARATOR));
+    $stats['interrupted local copy installs'] = count($interruptedInstalls);
+    expect(array_values(array_diff_key($loggedErrors(), $interruptedInstalls)))->toBe(array_fill(0, $stats['crashed builds'], SimulationEnvironment::CRASH));
 
     if (getenv('SITEMAP_SIMULATION_REPORT') === '1') {
         fwrite(STDERR, PHP_EOL.json_encode($stats, JSON_PRETTY_PRINT).PHP_EOL);

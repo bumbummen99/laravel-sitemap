@@ -151,11 +151,15 @@ A seed makes each run repeatable. Set `SITEMAP_SIMULATION_SEED` to replay a run,
 
 `tests/Feature/MultiProcessSimulationTest.php` runs a real fleet of separate
 processes against one MySQL and one cache server. The fleet has `php -S` frontends,
-`queue:work` workers, a scheduler that runs `sitemap:recover`, and authors that
-change posts. While they run, the test kills, freezes and crashes builds, loses the
-cache and a server's local copy, and deploys. It checks every response as it
-crawls, then checks that the fleet converges on the database without leftover
-data. The test needs the `pcntl` extension and runs only in the MySQL job. With
+`queue:work` workers, a scheduler that runs `sitemap:recover`, authors that change
+posts and a crawler that reads every frontend concurrently. Authors and crawler run
+in real time at the rates `SITEMAP_SIMULATION_USERS` implies, one million users by
+default. While they run, the test kills, freezes and crashes builds, loses the
+cache and a server's local copy, adds a frontend and deploys. Each event follows as
+soon as the fleet has recovered from the previous one, so the run never waits
+longer than recovery takes. The crawler checks every response, and the test then
+checks that the fleet converges on the database without leftover data. The test
+needs the `pcntl` extension and runs only in the MySQL job. With
 `SITEMAP_TEST_REDIS=1` the shared cache is Redis; otherwise it is Laravel's
 database cache store. CI runs it with both.
 
@@ -163,10 +167,13 @@ database cache store. CI runs it with both.
 SITEMAP_SIMULATION_REPORT=1 composer test:mysql -- tests/Feature/MultiProcessSimulationTest.php
 ```
 
-`SITEMAP_SIMULATION_SECONDS` sets how long the busy phase lasts. The default is
-30 seconds. `SITEMAP_SIMULATION_REPORT=1` prints what happened during the run.
-A killed build holds the generation lock until it expires, two minutes in
-production, so the test releases that lock itself.
+`SITEMAP_SIMULATION_SECONDS` keeps the fleet busy for at least that many seconds,
+to soak it after the events. `SITEMAP_SIMULATION_REPORT=1` prints what happened
+during the run, including the achieved and target write and read rates. Each
+frontend request boots a fresh app, so the frontends' capacity can limit the
+achieved read rate below the target. A killed build holds the generation lock
+until it expires, two minutes in production, so the test releases that lock
+itself.
 
 For local PHP 8.3 or Pest 4 compatibility testing, run the checks without type
 coverage instead of `composer test`:

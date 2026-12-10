@@ -7,7 +7,6 @@ namespace SkyRaptor\LaravelSitemap\Tests\Simulation;
 use Illuminate\Cache\Events\WritingKey;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Events\TransactionCommitted;
-use Random\Randomizer;
 use RuntimeException;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SimulatedPostsEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestEntry;
@@ -21,7 +20,10 @@ final class SimulationEnvironment
 {
     public const string CRASH = 'Simulated worker crash.';
 
-    /** Builds announce themselves here, so the test can kill or freeze a worker mid-build. */
+    /** The next build that removes this file holds after reading its data, so the test can kill or freeze it. */
+    public const string HOLD_TRIGGER = 'hold-next-build';
+
+    /** A held build announces itself here and holds until the test removes its marker. */
     public const string BUILDING_DIRECTORY = 'building';
 
     public const string LOG_DIRECTORY = 'logs';
@@ -43,6 +45,8 @@ final class SimulationEnvironment
         $app['config']->set([
             'database.default' => $connection,
             'database.redis.client' => 'phpredis',
+            // Like FPM in production: a connection per request would exhaust the ephemeral ports.
+            'database.redis.options.persistent' => true,
             'database.redis.simulation' => [
                 'host' => getenv('REDIS_HOST') ?: '127.0.0.1',
                 'port' => (int) (getenv('REDIS_PORT') ?: 6379),
@@ -99,28 +103,35 @@ final class SimulationEnvironment
         return getenv('SITEMAP_TEST_REDIS') === '1';
     }
 
-    /**
-     * Hold each build briefly after it has read its data, so the test can freeze or kill it
-     * where production races happen, and crash it when the test asks for it.
-     */
+    /** Crash or hold the build when the test asks for it, after it has read its data. */
     private static function duringBuild(string $runDirectory): void
     {
-        $marker = $runDirectory.DIRECTORY_SEPARATOR.self::BUILDING_DIRECTORY.DIRECTORY_SEPARATOR.getmypid();
-
-        if (file_put_contents($marker, '') === false) {
-            throw new RuntimeException('Unable to announce the simulated build.');
-        }
-
         self::$buildStage = 'rendered';
 
-        try {
-            usleep((new Randomizer)->getInt(100, 400) * 1000);
+        if (@unlink($runDirectory.DIRECTORY_SEPARATOR.self::HOLD_TRIGGER)) {
+            self::hold($runDirectory.DIRECTORY_SEPARATOR.self::BUILDING_DIRECTORY.DIRECTORY_SEPARATOR.getmypid());
+        }
 
-            if (@unlink($runDirectory.DIRECTORY_SEPARATOR.self::CRASH_TRIGGER)) {
-                throw new RuntimeException(self::CRASH);
+        if (@unlink($runDirectory.DIRECTORY_SEPARATOR.self::CRASH_TRIGGER)) {
+            throw new RuntimeException(self::CRASH);
+        }
+    }
+
+    /** Wait for the test to kill, freeze or release this build by removing its marker. */
+    private static function hold(string $marker): void
+    {
+        if (file_put_contents($marker, '') === false) {
+            throw new RuntimeException('Unable to announce the held build.');
+        }
+
+        for ($waited = 0; file_exists($marker); $waited++) {
+            if ($waited >= 3000) {
+                @unlink($marker);
+
+                throw new RuntimeException('The test never released the held build.');
             }
-        } finally {
-            @unlink($marker);
+
+            usleep(20_000);
         }
     }
 

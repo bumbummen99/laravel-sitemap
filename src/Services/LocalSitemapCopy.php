@@ -152,16 +152,25 @@ class LocalSitemapCopy
 
     private function restoreMissingFiles(string $directory, SitemapFiles $files): void
     {
-        foreach ($files->streams() as $filename => $stream) {
-            if (preg_match(self::FILENAME_PATTERN, $filename) !== 1) {
-                throw new RuntimeException('Refusing to store a sitemap file with an unexpected name.');
+        try {
+            foreach ($files->streams() as $filename => $stream) {
+                if (preg_match(self::FILENAME_PATTERN, $filename) !== 1) {
+                    throw new RuntimeException('Refusing to store a sitemap file with an unexpected name.');
+                }
+
+                $this->writeMissingFile($directory, $filename, $stream);
             }
 
-            $this->writeMissingFile($directory, $filename, $stream);
-        }
+            $manifest = json_encode((object) $files->hashes(), JSON_THROW_ON_ERROR);
+            $this->writeMissingFile($directory, self::MANIFEST_FILENAME, $manifest);
+        } catch (RuntimeException $exception) {
+            clearstatcache(true, $directory);
 
-        $manifest = json_encode((object) $files->hashes(), JSON_THROW_ON_ERROR);
-        $this->writeMissingFile($directory, self::MANIFEST_FILENAME, $manifest);
+            // Another process pruned the publication meanwhile, so there is nothing left to repair.
+            if (is_dir($directory)) {
+                throw $exception;
+            }
+        }
     }
 
     private function writeMissingFile(string $directory, string $filename, string|TemporarySitemapStream $contents): void

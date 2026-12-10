@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Events\TransactionCommitted;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Bus;
@@ -1196,7 +1197,8 @@ it('removes superseded cache publications as soon as a newer revision is publish
         ->and($publications->read($inFlight)?->offsetGet('sitemap.xml'))->toBe('<in-flight/>');
 });
 
-it('discards a publication that is already gone from a database cache store', function (): void {
+function useDatabaseSitemapCache(): void
+{
     Schema::create('cache', function (Blueprint $table): void {
         $table->string('key')->primary();
         $table->mediumText('value');
@@ -1211,6 +1213,10 @@ it('discards a publication that is already gone from a database cache store', fu
         'cache.stores.shared' => ['driver' => 'database', 'connection' => null, 'table' => 'cache', 'lock_table' => 'cache_locks'],
         'laravel-sitemap.cache_store' => 'shared',
     ]);
+}
+
+it('discards a publication that is already gone from a database cache store', function (): void {
+    useDatabaseSitemapCache();
     $this->freezeSecond();
     $publications = app(CachedPublications::class);
     $publication = $publications->stage(1, SitemapFiles::fromArray(['sitemap.xml' => '<staged/>']));
@@ -1716,6 +1722,27 @@ it('does not restore the sitemap from the database while another cold restore is
 
     expect($snapshotReads)->toBe(0);
     Queue::assertNotPushed(GenerateSitemap::class);
+});
+
+it('serves a cold read when acquiring the restore lock deadlocks', function (): void {
+    useDatabaseSitemapCache();
+    Bus::dispatchNow(new GenerateSitemap);
+    $published = $this->get('/sitemap.xml')->assertOk()->getContent();
+    sitemapCacheStore()->flush();
+    // A crashed frontend left the restore lock behind, so acquiring it takes it over with an update.
+    DB::table('cache_locks')->insert(['key' => sitemapCacheStore()->getPrefix().SitemapSnapshotCache::RESTORE_LOCK_KEY, 'owner' => 'crashed', 'expiration' => 0]);
+    $deadlocks = 0;
+    DB::listen(static function (QueryExecuted $query) use (&$deadlocks): void {
+        if ($deadlocks === 0 && str_starts_with($query->sql, 'update') && str_contains($query->sql, 'cache_locks')) {
+            $deadlocks++;
+
+            throw new QueryException($query->connectionName, $query->sql, $query->bindings, new PDOException('SQLSTATE[40001]: Serialization failure: 1213 Deadlock found when trying to get lock; try restarting transaction'));
+        }
+    });
+
+    $this->get('/sitemap.xml')->assertOk()->assertContent($published);
+
+    expect($deadlocks)->toBe(1);
 });
 
 it('records a durable rebuild when generation is requested', function (): void {

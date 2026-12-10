@@ -6,23 +6,27 @@ use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Random\Randomizer;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
+use SkyRaptor\LaravelSitemap\Tests\Simulation\SimulatedTraffic;
 
 /*
- * A simulated author: creates, edits, (un)publishes and deletes posts, sometimes several in
- * one transaction, until the test creates the stop file named by SITEMAP_SIMULATION_STOP.
+ * A simulated author: one of SITEMAP_SIMULATION_AUTHORS processes that together write as often
+ * as SITEMAP_SIMULATION_USERS users do, with viral spikes. Each request creates, edits,
+ * (un)publishes or deletes posts, sometimes several in one transaction, until the test creates
+ * the stop file named by SITEMAP_SIMULATION_STOP. Prints a JSON summary.
  */
 
 $app = require __DIR__.'/bootstrap.php';
 $app->boot();
 
 $stopFile = (string) getenv('SITEMAP_SIMULATION_STOP');
+$rate = SimulatedTraffic::writesPerSecond(SimulatedTraffic::users()) / max(1, (int) getenv('SITEMAP_SIMULATION_AUTHORS'));
 $random = new Randomizer;
-$writes = 0;
+$summary = ['writes' => 0, 'spikes' => 0];
 
-while (! is_file($stopFile)) {
-    DB::transaction(static function () use ($random, &$writes): void {
+$request = static function () use ($random, &$summary): void {
+    DB::transaction(static function () use ($random, &$summary): void {
         for ($write = $random->getInt(1, 3); $write > 0; $write--) {
-            $writes++;
+            $summary['writes']++;
             $roll = $random->getInt(1, 100);
 
             if ($roll <= 40) {
@@ -48,8 +52,31 @@ while (! is_file($stopFile)) {
             }
         }
     }, attempts: 5);
+};
 
-    usleep($random->getInt(20, 150) * 1000);
+$due = 0.0;
+$second = -1;
+$load = 1;
+$startedAt = $last = microtime(true);
+
+while (! is_file($stopFile)) {
+    $now = microtime(true);
+
+    if ((int) ($now - $startedAt) !== $second) {
+        $second = (int) ($now - $startedAt);
+        $load = $random->nextFloat() < SimulatedTraffic::SPIKE_CHANCE ? SimulatedTraffic::SPIKE_FACTOR : 1;
+        $summary['spikes'] += $load === 1 ? 0 : 1;
+    }
+
+    // A request writes two posts on average.
+    $due += $rate * $load * ($now - $last) / 2;
+    $last = $now;
+
+    for (; $due >= 1; $due--) {
+        $request();
+    }
+
+    usleep(10_000);
 }
 
-echo $writes;
+echo json_encode($summary);

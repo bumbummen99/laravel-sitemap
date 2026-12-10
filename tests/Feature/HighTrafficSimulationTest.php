@@ -26,6 +26,7 @@ use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotStore;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SimulatedPostsEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
+use SkyRaptor\LaravelSitemap\Tests\Simulation\SimulatedTraffic;
 
 /*
  * A busy afternoon on a large publishing platform, replayed deterministically in one process.
@@ -47,11 +48,6 @@ use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
  */
 
 const SIMULATED_CRASH = 'Simulated worker crash.';
-
-// Per 30-second tick at peak: one in a thousand users changes content, one in fifty causes a sitemap read.
-const WRITES_PER_USER = 0.001;
-
-const READS_PER_USER = 0.02;
 
 beforeEach(function (): void {
     config([
@@ -99,10 +95,10 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
     $scale = max(1, (int) getenv('SITEMAP_SIMULATION_SCALE'));
     $seed = (int) (getenv('SITEMAP_SIMULATION_SEED') ?: 20261209);
     $random = new Randomizer(new Mt19937($seed));
-    $users = (int) (getenv('SITEMAP_SIMULATION_USERS') ?: 1_000_000);
-    expect($users)->toBeGreaterThanOrEqual(1_000_000, 'Fewer users never build up a change backlog worth compacting.');
+    // Its own stream, so the traffic schedule does not shift with how much else is randomized.
+    $traffic = new Randomizer(new Mt19937($seed + 1));
+    $users = SimulatedTraffic::users();
     $ticks = 80 * $scale;
-    $tickSeconds = 30;
     $tick = 0;
     $where = static function () use ($seed, &$tick): string {
         return " (seed {$seed}, tick {$tick})";
@@ -422,16 +418,16 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
         // Traffic ramps up to a mid-afternoon peak and back down, with an occasional viral spike.
         $load = 0.4 + 0.6 * sin(M_PI * $tick / $ticks);
 
-        if ($random->getInt(1, 100) <= 5) {
+        if ($traffic->nextFloat() < SimulatedTraffic::SPIKE_CHANCE) {
             $exercised['traffic spikes']++;
-            $load *= 4;
+            $load *= SimulatedTraffic::SPIKE_FACTOR;
         }
 
-        $tickWrites = (int) round($users * WRITES_PER_USER * $load);
-        $reads = (int) round($users * READS_PER_USER * $load);
+        $tickWrites = (int) round($users * SimulatedTraffic::WRITES_PER_USER * $load);
+        $reads = (int) round($users * SimulatedTraffic::READS_PER_USER * $load);
         $publish($tickWrites);
         $served['writes'] += $tickWrites;
-        $this->travel($tickSeconds)->seconds();
+        $this->travel(SimulatedTraffic::TICK_SECONDS)->seconds();
 
         if ($tick % 2 === 0) {
             $this->artisan('sitemap:recover')->assertSuccessful();
@@ -494,7 +490,7 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
 
     // Evening: writes stop, the queue drains and every server converges.
     for ($drain = 0; $drain < 20 && DB::table('jobs')->count() > 0; $drain++) {
-        $this->travel($tickSeconds)->seconds();
+        $this->travel(SimulatedTraffic::TICK_SECONDS)->seconds();
         $runWorkers();
     }
 
@@ -505,8 +501,8 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
     }
 
     expect($exercised)->each->toBeGreaterThan(0)
-        ->and($served['writes'])->toBeGreaterThan($users * WRITES_PER_USER * $ticks * 0.4)
-        ->and($served['reads'])->toBeGreaterThan($users * READS_PER_USER * $ticks * 0.4)
+        ->and($served['writes'])->toBeGreaterThan($users * SimulatedTraffic::WRITES_PER_USER * $ticks * 0.4)
+        ->and($served['reads'])->toBeGreaterThan($users * SimulatedTraffic::READS_PER_USER * $ticks * 0.4)
         ->and(SitemapChange::hasPending())->toBeFalse()
         ->and(DB::table('jobs')->count())->toBe(0)
         ->and(DB::table('failed_jobs')->count())->toBe(0)

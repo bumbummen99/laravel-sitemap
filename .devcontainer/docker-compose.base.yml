@@ -8,6 +8,8 @@ services:
     volumes:
       - ..:/workspaces/laravel-sitemap:cached
     command: sleep infinity
+    # Reap orphans such as `php -S` workers whose server the fleet simulation stops.
+    init: true
     environment:
       DB_HOST: mysql
       DB_PORT: 3306
