@@ -280,8 +280,10 @@ class SitemapLayout
                 $candidates = [$nextNumber];
             }
 
-            $usage[$segment]['tags']++;
-            $usage[$segment]['bytes'] += $bytes;
+            $usage[$segment] = [
+                'tags' => $usage[$segment]['tags'] + 1,
+                'bytes' => $usage[$segment]['bytes'] + $bytes,
+            ];
             $placements[$segment][] = (int) $row->id;
             $placed[$segment] = true;
         }
