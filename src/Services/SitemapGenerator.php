@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Services;
 
+use Closure;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
 use LogicException;
 use SkyRaptor\LaravelSitemap\Enums\BuildStep;
 use SkyRaptor\LaravelSitemap\Enums\GenerationAttempt;
+use SkyRaptor\LaravelSitemap\Enums\RenderOutcome;
 use SkyRaptor\LaravelSitemap\Jobs\RenderSitemapEntry;
 use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 use SkyRaptor\LaravelSitemap\Models\SitemapSnapshot;
@@ -18,7 +20,7 @@ use Throwable;
 /**
  * Runs builds: plans one from the pending changes, renders what it outdates, applies it step by
  * step and publishes it. The generation lock lets one process at a time advance the build, while
- * render jobs may render its entries in parallel.
+ * any number of render jobs render chunks of its entries in parallel.
  */
 class SitemapGenerator
 {
@@ -75,16 +77,17 @@ class SitemapGenerator
 
     /**
      * Advance the pending work for a queued job until the deadline, without waiting for another
-     * process. Several entries to render as a whole are handed to parallel render jobs. Without
+     * process. Render jobs join in rendering outdated entries while chunks are left. Without
      * pending work, republish the committed snapshot if an earlier attempt failed to activate it.
      *
      * @param  float|null  $deadline  A microtime() after which no further batch starts.
+     * @param  bool  $takeOver  Render chunks other workers lease too, e.g. when retrying a job that died.
      */
-    public function tryGeneratePending(?float $deadline = null): GenerationAttempt
+    public function tryGeneratePending(?float $deadline = null, bool $takeOver = false): GenerationAttempt
     {
         $connection = $this->connectionOutsideTransaction();
 
-        $attempt = $this->cache->generationLock()->get(function () use ($connection, $deadline): GenerationAttempt {
+        $attempt = $this->cache->generationLock()->get(function () use ($connection, $deadline, $takeOver): GenerationAttempt {
             $build = $this->builds->current();
 
             if ($build === null) {
@@ -97,7 +100,7 @@ class SitemapGenerator
                 $build = $this->planner->start($connection);
             }
 
-            if (! $this->advance($connection, $build->id, $deadline, parallel: true)) {
+            if (! $this->advance($connection, $build->id, $deadline, parallel: true, takeOver: $takeOver)) {
                 return self::expired($deadline) ? GenerationAttempt::Behind : GenerationAttempt::Rendering;
             }
 
@@ -110,22 +113,21 @@ class SitemapGenerator
     }
 
     /**
-     * Render one outdated entry of the build until the deadline. Runs without the generation lock,
-     * in parallel with other entries.
+     * Render chunks of one outdated entry of the build until the deadline. Runs without the
+     * generation lock, in parallel with other workers.
      *
-     * @return bool Whether the entry is rendered, or the build is no longer in progress.
+     * @param  (Closure(): void)|null  $moreWork  Called while chunks are left to reserve, to enlist another worker.
      */
-    public function renderEntry(string $build, string $entryKey, ?float $deadline = null): bool
+    public function renderEntry(string $build, string $entryKey, ?float $deadline = null, bool $takeOver = false, ?Closure $moreWork = null): RenderOutcome
     {
         $connection = $this->connectionOutsideTransaction();
 
-        return $this->staged->render($connection, $build, $entryKey, $this->planner->entries()[$entryKey] ?? null, $deadline)
-            || $this->builds->current()?->id !== $build;
+        return $this->staged->render($connection, $build, $entryKey, $this->planner->entries()[$entryKey] ?? null, $deadline, $takeOver, $moreWork);
     }
 
     private function complete(Connection $connection, string $build): ?SitemapFiles
     {
-        return $this->advance($connection, $build, null, parallel: false) ? $this->publish($connection, $build) : null;
+        return $this->advance($connection, $build, null, parallel: false, takeOver: true) ? $this->publish($connection, $build) : null;
     }
 
     /**
@@ -134,11 +136,11 @@ class SitemapGenerator
      *
      * @return bool Whether it is ready to publish.
      */
-    private function advance(Connection $connection, string $build, ?float $deadline, bool $parallel): bool
+    private function advance(Connection $connection, string $build, ?float $deadline, bool $parallel, bool $takeOver): bool
     {
         do {
             // Rendered first, so the step lock never waits for a render in progress.
-            if ($this->builds->unrenderedEntries() !== [] && ! $this->render($connection, $build, $deadline, $parallel)) {
+            if ($this->builds->unrenderedEntries() !== [] && ! $this->render($connection, $build, $deadline, $parallel, $takeOver)) {
                 return false;
             }
 
@@ -153,30 +155,28 @@ class SitemapGenerator
     }
 
     /**
-     * Render the outdated entries; entries to render as a whole go to parallel render jobs when
-     * there are several.
+     * Render the outdated entries in configuration order. In parallel, an entry with chunks left
+     * enlists a render job, and every job enlists the next while chunks are left, so as many
+     * workers as are free join in, with at most one job per entry waiting in the queue.
      *
      * @return bool Whether every entry is rendered.
      */
-    private function render(Connection $connection, string $build, ?float $deadline, bool $parallel): bool
+    private function render(Connection $connection, string $build, ?float $deadline, bool $parallel, bool $takeOver): bool
     {
         $entries = $this->planner->entries();
-        // In configuration order; an entry removed from it meanwhile comes last.
-        $unrendered = array_replace(array_intersect_key($entries, $this->builds->unrenderedEntries()), $this->builds->unrenderedEntries());
-        $wholeEntries = array_keys(array_filter($unrendered));
-        $delegated = $parallel && count($wholeEntries) > 1;
+        $unrendered = $this->builds->unrenderedEntries();
 
-        if ($delegated) {
-            foreach ($wholeEntries as $entryKey) {
-                RenderSitemapEntry::dispatch($build, $entryKey);
-            }
+        // An entry removed from the configuration meanwhile comes last.
+        foreach (array_keys(array_replace(array_intersect_key($entries, $unrendered), $unrendered)) as $entryKey) {
+            $enlisted = ! $parallel;
+            $outcome = $this->staged->render($connection, $build, $entryKey, $entries[$entryKey] ?? null, $deadline, $takeOver, static function () use (&$enlisted, $build, $entryKey): void {
+                if (! $enlisted) {
+                    $enlisted = true;
+                    RenderSitemapEntry::dispatch($build, $entryKey);
+                }
+            });
 
-            // A sync queue has rendered them already.
-            $unrendered = array_intersect_key($unrendered, $this->builds->unrenderedEntries());
-        }
-
-        foreach ($unrendered as $entryKey => $whole) {
-            if (! ($delegated && $whole) && ! $this->staged->render($connection, $build, $entryKey, $entries[$entryKey] ?? null, $deadline)) {
+            if ($outcome === RenderOutcome::Paused) {
                 return false;
             }
         }
@@ -212,11 +212,11 @@ class SitemapGenerator
                 || $snapshot->render_options !== $planned['render_options'];
             $publication = $current->publication ?? PublicationId::forRevision(($current->revision ?? 0) + 1);
 
-            if ($commit) {
-                $this->snapshots->commit($connection, $current->revision, $current->entryKeys, $current->options, $publication);
-            }
-
             $committed = $commit ? ['publication' => $publication, 'files' => $this->layout->files($connection, $current->options)] : null;
+
+            if ($committed !== null) {
+                $this->snapshots->commit($connection, $current->revision, $current->entryKeys, $current->options, $publication, $committed['files']);
+            }
 
             // Consumes only the claimed changes, so changes recorded meanwhile stay pending.
             SitemapChange::claimed($current->capture)->consume($connection);

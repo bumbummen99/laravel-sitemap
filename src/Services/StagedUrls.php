@@ -4,23 +4,30 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Services;
 
-use Generator;
+use Closure;
 use Illuminate\Database\Connection;
+use Illuminate\Support\Carbon;
 use RuntimeException;
 use SkyRaptor\LaravelSitemap\Contracts\KeyedSitemapEntry;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
+use SkyRaptor\LaravelSitemap\Enums\RenderOutcome;
+use Throwable;
 
 /**
  * @internal URLs rendered for the build in progress, kept apart from the published URLs until
- * the build applies them. Entries that list models render in chunks that each commit with their
- * progress, so a render of any size resumes where it stopped and never stages a model twice.
- * Other entries stage in one transaction.
+ * the build applies them. An outdated entry is split into chunks of models that any number of
+ * workers lease and render in parallel; each chunk stages in one transaction, so a render of any
+ * size resumes where it stopped and never stages a model twice. Entries that do not list models
+ * are one chunk.
  *
  * @phpstan-import-type RenderedUrl from SitemapRenderer
  */
 class StagedUrls
 {
     private const int CHUNK_SIZE = 1000;
+
+    // A chunk whose worker stopped is leased again after this; above a render job's timeout.
+    private const int LEASE_SECONDS = 120;
 
     private const int WRITE_BATCH_SIZE = 500;
 
@@ -32,21 +39,48 @@ class StagedUrls
     ) {}
 
     /**
-     * Render the entry's outstanding chunks until it is staged or the deadline passes. An entry no
-     * longer configured stages nothing more; the next build removes it.
+     * Render chunks of the entry until it is staged, the deadline passes, or every chunk left is
+     * leased by another worker. An entry no longer configured stages nothing; the next build
+     * removes it.
      *
      * @param  float|null  $deadline  A microtime() after which no further chunk starts.
-     * @return bool Whether the entry is staged.
+     * @param  bool  $takeOver  Lease chunks of other workers too, so the entry is staged without waiting for them.
+     * @param  (Closure(): void)|null  $moreWork  Called while chunks are left to reserve, to enlist another worker.
      */
-    public function render(Connection $connection, string $build, string $entryKey, ?SitemapEntry $entry, ?float $deadline): bool
-    {
-        while (($staged = $this->stage($connection, $build, $entryKey, $entry)) === false) {
-            if ($deadline !== null && microtime(true) >= $deadline) {
-                return false;
-            }
-        }
+    public function render(
+        Connection $connection,
+        string $build,
+        string $entryKey,
+        ?SitemapEntry $entry,
+        ?float $deadline,
+        bool $takeOver = false,
+        ?Closure $moreWork = null,
+    ): RenderOutcome {
+        do {
+            $chunk = $this->reserve($connection, $build, $entryKey, $entry, $takeOver);
 
-        return $staged === true;
+            if ($chunk instanceof RenderOutcome) {
+                return $chunk;
+            }
+
+            if ($moreWork !== null && $chunk[1]) {
+                $moreWork();
+            }
+
+            try {
+                $staging = $this->stage($connection, $build, $chunk[0], $entry);
+            } catch (Throwable $exception) {
+                $this->builds->expireLease($connection, $chunk[0]);
+
+                throw $exception;
+            }
+
+            if (! $staging) {
+                return RenderOutcome::Rendered;
+            }
+        } while ($deadline === null || microtime(true) < $deadline);
+
+        return RenderOutcome::Paused;
     }
 
     /**
@@ -64,52 +98,90 @@ class StagedUrls
     }
 
     /**
-     * Render the entry's next chunk into a spool file, outside any transaction, then store it with
-     * its progress in a transaction that holds the entry's row lock. When another process staged
-     * the chunk first, store nothing: the caller continues from the recorded progress.
+     * Lease the entry's next chunk: one whose worker stopped, else a new one after the reserved
+     * ones, else, when taking over, one another worker is rendering.
      *
-     * @return bool|null True when the entry is staged, false when chunks are left, or null when the
-     *                   build is no longer in progress.
+     * @return array{RenderChunk, bool}|RenderOutcome The chunk and whether chunks are left to reserve.
      */
-    private function stage(Connection $connection, string $build, string $entryKey, ?SitemapEntry $entry): ?bool
+    private function reserve(Connection $connection, string $build, string $entryKey, ?SitemapEntry $entry, bool $takeOver): array|RenderOutcome
     {
-        $progress = $this->builds->renderProgress($connection, $entryKey);
+        return $connection->transaction(function () use ($connection, $build, $entryKey, $entry, $takeOver): array|RenderOutcome {
+            $progress = $this->builds->lock($connection, $build, shared: true) === null
+                ? null
+                : $this->builds->lockReservations($connection, $entryKey);
 
-        if ($progress === null || $progress['rendered']) {
-            return $progress === null ? null : true;
+            if ($progress === null) {
+                return RenderOutcome::Rendered;
+            }
+
+            $now = Carbon::now()->getTimestamp();
+            $leasedUntil = $now + self::LEASE_SECONDS;
+            $chunk = $this->builds->leaseChunkAgain($connection, $entryKey, $progress['whole'], $now, $leasedUntil, takeOver: false);
+
+            if ($chunk === null && ! $progress['reserved']) {
+                $untilKey = $this->chunkEnd($connection, $entryKey, $entry, $progress['whole'], $progress['cursor']);
+                $chunk = $this->builds->reserveChunk($connection, $entryKey, $progress['whole'], $progress['cursor'], $untilKey, $leasedUntil);
+
+                return [$chunk, $untilKey !== null];
+            }
+
+            $chunk ??= $takeOver ? $this->builds->leaseChunkAgain($connection, $entryKey, $progress['whole'], $now, $leasedUntil, takeOver: true) : null;
+
+            if ($chunk !== null) {
+                return [$chunk, ! $progress['reserved']];
+            }
+
+            // Every chunk is reserved: the entry is rendered once none is left to stage.
+            return array_key_exists($entryKey, $this->builds->unrenderedEntries($connection))
+                ? RenderOutcome::RenderingElsewhere
+                : RenderOutcome::Rendered;
+        });
+    }
+
+    /**
+     * The last key of the entry's next chunk after the cursor, or null when the rest fits in one.
+     * Only keys are read, so reserving stays cheap while workers render the chunks.
+     */
+    private function chunkEnd(Connection $connection, string $entryKey, ?SitemapEntry $entry, bool $whole, ?string $cursor): ?string
+    {
+        if (! $entry instanceof KeyedSitemapEntry) {
+            return null;
         }
 
+        $key = $whole
+            ? $entry->itemKeyAfter($cursor, self::CHUNK_SIZE)
+            : $this->builds->keyIdAfter($connection, $entryKey, (int) $cursor, self::CHUNK_SIZE);
+
+        return $key === null ? null : (string) $key;
+    }
+
+    /**
+     * Render the chunk into a spool file, outside any transaction, then stage it in a transaction
+     * that completes the chunk. When another worker staged the chunk first, stage nothing.
+     *
+     * @return bool Whether the build is still in progress.
+     */
+    private function stage(Connection $connection, string $build, RenderChunk $chunk, ?SitemapEntry $entry): bool
+    {
         $spool = fopen('php://temp/maxmemory:'.self::SPOOL_MEMORY_BYTES, 'w+b') ?: throw new RuntimeException('Unable to open a sitemap render spool.');
 
         try {
-            $urls = $this->renderChunk($connection, $entryKey, $entry, $progress['whole'], $progress['cursor']);
-
-            foreach ($urls as $url) {
+            foreach ($this->renderChunk($connection, $chunk, $entry) as $url) {
                 fwrite($spool, json_encode($url, JSON_THROW_ON_ERROR)."\n");
             }
 
-            [$cursor, $rendered] = $urls->getReturn();
             rewind($spool);
 
-            return $connection->transaction(function () use ($connection, $build, $entryKey, $progress, $spool, $cursor, $rendered): ?bool {
+            return $connection->transaction(function () use ($connection, $build, $chunk, $spool): bool {
                 if ($this->builds->lock($connection, $build, shared: true) === null) {
-                    return null;
+                    return false;
                 }
 
-                $locked = $this->builds->renderProgress($connection, $entryKey, lock: true);
-
-                if ($locked === null) {
-                    return null;
+                if ($this->builds->completeChunk($connection, $chunk)) {
+                    $this->insertSpooled($connection, $chunk->entryKey, $spool);
                 }
 
-                if ($locked['rendered'] || $locked['cursor'] !== $progress['cursor']) {
-                    return $locked['rendered'];
-                }
-
-                $this->insertSpooled($connection, $entryKey, $spool);
-                $this->builds->saveRenderProgress($connection, $entryKey, $cursor, $rendered);
-
-                return $rendered;
+                return true;
             });
         } finally {
             fclose($spool);
@@ -138,45 +210,33 @@ class StagedUrls
     }
 
     /**
-     * The URLs of the entry's next chunk, as they render.
+     * The URLs of the chunk's models, as they render.
      *
-     * @return Generator<int, RenderedUrl, mixed, array{string|null, bool}> Returns the progress after the chunk and whether it was the last.
+     * @return iterable<RenderedUrl>
      */
-    private function renderChunk(Connection $connection, string $entryKey, ?SitemapEntry $entry, bool $whole, ?string $cursor): Generator
+    private function renderChunk(Connection $connection, RenderChunk $chunk, ?SitemapEntry $entry): iterable
     {
         if ($entry === null) {
-            return [$cursor, true];
+            return;
         }
 
         if (! $entry instanceof KeyedSitemapEntry) {
-            foreach ($this->renderer->renderItems($entry) as $urls) {
-                yield from $urls;
-            }
-
-            return [null, true];
+            $items = $this->renderer->renderItems($entry);
+        } elseif ($chunk->whole) {
+            $items = $this->renderer->renderItems($entry, null, $chunk->afterKey, $chunk->untilKey);
+        } else {
+            $keys = $this->builds->keys(
+                $connection,
+                $chunk->entryKey,
+                (int) $chunk->afterKey,
+                self::CHUNK_SIZE,
+                $chunk->untilKey === null ? null : (int) $chunk->untilKey,
+            );
+            $items = $this->renderer->renderItems($entry, array_values($keys));
         }
 
-        if (! $whole) {
-            $keys = $this->builds->keys($connection, $entryKey, (int) $cursor, self::CHUNK_SIZE);
-
-            foreach ($this->renderer->renderItems($entry, array_values($keys)) as $urls) {
-                yield from $urls;
-            }
-
-            return [$keys === [] ? $cursor : (string) array_key_last($keys), count($keys) < self::CHUNK_SIZE];
-        }
-
-        $items = 0;
-
-        foreach ($this->renderer->renderItems($entry, null, $cursor) as $key => $urls) {
+        foreach ($items as $urls) {
             yield from $urls;
-            $cursor = $key;
-
-            if (++$items === self::CHUNK_SIZE) {
-                break;
-            }
         }
-
-        return [$cursor, $items < self::CHUNK_SIZE];
     }
 }

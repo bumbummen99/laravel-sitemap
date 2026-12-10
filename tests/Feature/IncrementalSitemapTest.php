@@ -36,11 +36,11 @@ beforeEach(function (): void {
         /** @param list<list<string>|null> $rendered */
         public function __construct(private array &$rendered) {}
 
-        public function urlsByItem(?array $keys = null, ?string $afterKey = null): iterable
+        public function urlsByItem(?array $keys = null, ?string $afterKey = null, ?string $untilKey = null): iterable
         {
             $this->rendered[] = $keys;
 
-            return parent::urlsByItem($keys, $afterKey);
+            return parent::urlsByItem($keys, $afterKey, $untilKey);
         }
     };
     app()->instance($entry::class, $entry);
@@ -133,11 +133,11 @@ it('maps a change of a related model to the listed models it outdates', function
             return $model === User::class ? [2, 3] : parent::outdatedItemKeys($model, $keys);
         }
 
-        public function urlsByItem(?array $keys = null, ?string $afterKey = null): iterable
+        public function urlsByItem(?array $keys = null, ?string $afterKey = null, ?string $untilKey = null): iterable
         {
             $this->rendered[] = $keys;
 
-            return parent::urlsByItem($keys, $afterKey);
+            return parent::urlsByItem($keys, $afterKey, $untilKey);
         }
     };
     app()->instance($entry::class, $entry);

@@ -138,7 +138,9 @@ class SitemapSnapshotCache
                 function () use ($publicationId, &$previousPublicationId): bool {
                     $previousPublicationId = $this->storedPointer();
 
-                    if (! $this->store->repository()->forever(self::CACHE_KEY, $publicationId->value)) {
+                    // Database stores on MySQL report rewriting an unchanged value as a failed write.
+                    if (! $this->store->repository()->forever(self::CACHE_KEY, $publicationId->value)
+                        && ! $publicationId->equals($this->storedPointer())) {
                         throw new RuntimeException('Failed to publish the sitemap.');
                     }
 
@@ -253,7 +255,7 @@ class SitemapSnapshotCache
     {
         $payload = $this->snapshots->publishedPublication();
 
-        // The payload outlived its pointer: point at it again rather than assemble it from the stored URLs.
+        // The payload outlived its pointer: point at it again rather than read the stored files.
         if ($payload !== null && $this->publications->isComplete($payload) && $this->publish($payload)) {
             $files = $this->publications->read($payload);
 
@@ -264,24 +266,22 @@ class SitemapSnapshotCache
 
         $published = $this->snapshots->restorePublishedFiles();
 
-        if ($published === null) {
-            return null;
-        }
-
-        return new SitemapPublication($this->warm($published['revision'], $published['files']), $published['files']);
+        return $published === null ? null : new SitemapPublication($this->warm($published['publication'], $published['files']), $published['files']);
     }
 
     /**
-     * Publish a restored snapshot unless a build has committed a newer revision since it was read.
-     * Warming is only an optimization: the stored snapshot is served even if the cache rejects it.
+     * Upload the stored files under their committed publication and point readers at it, unless a
+     * build has committed a newer revision since. Warming is only an optimization: the stored files
+     * are served even if the cache rejects them.
      */
-    private function warm(int $revision, SitemapFiles $sitemaps): ?PublicationId
+    private function warm(PublicationId $publicationId, SitemapFiles $files): ?PublicationId
     {
         try {
-            $publicationId = $this->publications->stage($revision, $sitemaps);
+            $this->publications->store($publicationId, $files);
 
             return $this->publish($publicationId) ? $publicationId : null;
         } catch (Throwable $exception) {
+            $this->discardPublication($publicationId);
             report($exception);
 
             return null;

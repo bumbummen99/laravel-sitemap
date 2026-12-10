@@ -11,7 +11,7 @@ use SkyRaptor\LaravelSitemap\Models\PageModification;
 /** @internal The recorded changes one build claimed before reading page versions. */
 final readonly class SitemapChangeBatch
 {
-    /** Bounds the work, memory and duration of one build; a larger backlog spans several builds. */
+    /** Bounds the distinct changes, and so the work and memory, of one build; a larger backlog spans several builds. */
     public const int MAX_CHANGES = 50_000;
 
     public const string NONE = 'none';
@@ -23,8 +23,6 @@ final readonly class SitemapChangeBatch
      */
     private function __construct(
         private string $batch,
-        private int $firstId,
-        private int $lastId,
         private int $changes,
         public bool $full,
         public array $pages,
@@ -33,16 +31,21 @@ final readonly class SitemapChangeBatch
 
     public static function none(): self
     {
-        return new self(self::NONE, 0, 0, 0, false, [], []);
+        return new self(self::NONE, 0, false, [], []);
     }
 
     /**
      * @param  array<string, array{count: int, changed_at: string}>  $pages
      * @param  array<string, array<string, list<string>>|null>  $items
      */
-    public static function claimed(string $batch, int $firstId, int $lastId, int $changes, bool $full, array $pages, array $items): self
+    public static function claimed(string $batch, int $changes, bool $full, array $pages, array $items): self
     {
-        return new self($batch, $firstId, $lastId, $changes, $full, $pages, $items);
+        return new self($batch, $changes, $full, $pages, $items);
+    }
+
+    public function isEmpty(): bool
+    {
+        return $this->changes === 0;
     }
 
     public function changes(string $page): bool
@@ -59,12 +62,6 @@ final readonly class SitemapChangeBatch
     public function changedModels(string $page): ?array
     {
         return $this->items[$page] ?? null;
-    }
-
-    /** Whether this batch took as many changes as one build may, so more are probably waiting. */
-    public function isCapped(): bool
-    {
-        return $this->changes >= self::MAX_CHANGES;
     }
 
     /** Identifies the claimed rows, so a retried build reuses staged entry results only for them. */
@@ -86,7 +83,6 @@ final readonly class SitemapChangeBatch
         PageModification::fold($connection, $this->pages);
 
         $deleted = $connection->table('sitemap_changes')
-            ->whereBetween('id', [$this->firstId, $this->lastId])
             ->where('batch', $this->batch)
             ->delete();
 

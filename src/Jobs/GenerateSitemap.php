@@ -55,7 +55,8 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
         $deadline = microtime(true) + $this->timeout / 2;
 
         do {
-            $attempt = $generator->tryGeneratePending($deadline);
+            // An attempt that died may still lease a chunk, so a retry takes chunks over.
+            $attempt = $generator->tryGeneratePending($deadline, takeOver: $this->attempts() > 1);
         } while ($attempt === GenerationAttempt::Behind && microtime(true) < $deadline);
 
         if ($attempt->continuesElsewhere()) {

@@ -7,6 +7,7 @@ namespace SkyRaptor\LaravelSitemap\Tests\Simulation;
 use Illuminate\Cache\Events\WritingKey;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Events\TransactionCommitted;
+use PDO;
 use RuntimeException;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SimulatedPostsEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestEntry;
@@ -45,8 +46,10 @@ final class SimulationEnvironment
         $app['config']->set([
             'database.default' => $connection,
             'database.redis.client' => 'phpredis',
-            // Like FPM in production: a connection per request would exhaust the ephemeral ports.
+            // Like FPM in production: a connection per request would exhaust the ephemeral ports,
+            // and MySQL's connection limit during bursts of requests.
             'database.redis.options.persistent' => true,
+            "database.connections.{$connection}.options.".PDO::ATTR_PERSISTENT => $connection === 'mysql',
             'database.redis.simulation' => [
                 'host' => getenv('REDIS_HOST') ?: '127.0.0.1',
                 'port' => (int) (getenv('REDIS_PORT') ?: 6379),

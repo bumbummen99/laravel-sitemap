@@ -17,10 +17,10 @@ class SitemapBuildSteps
 {
     public function __construct(
         private readonly SitemapBuildStore $builds,
-        private readonly SitemapSnapshotStore $snapshots,
         private readonly SitemapLayout $layout,
         private readonly StagedUrls $staged,
         private readonly CachedPublications $publications,
+        private readonly DurableSitemapFiles $files,
     ) {}
 
     /**
@@ -80,15 +80,12 @@ class SitemapBuildSteps
     }
 
     /**
-     * Start applying once every entry is rendered. The snapshot lock keeps readers from restoring
-     * files from stored URLs that start to change.
+     * Start applying once every entry is rendered.
      *
      * @return array{BuildStep, string|null, int}
      */
     private function finishRender(Connection $connection, SitemapBuild $build): array
     {
-        $this->snapshots->lock($connection);
-
         if ($this->builds->unrenderedEntries($connection) !== []) {
             return [BuildStep::Render, null, 0];
         }
@@ -107,7 +104,7 @@ class SitemapBuildSteps
     }
 
     /**
-     * Re-assemble the lowest dirty child sitemap and upload it if it changed. A child sitemap whose
+     * Re-assemble the lowest dirty child sitemap, and upload and store it if it changed. A child sitemap whose
      * recorded usage turns out wrong or too large goes back to placement first.
      *
      * The file is assembled and uploaded between two short transactions, so no database lock waits
@@ -157,8 +154,21 @@ class SitemapBuildSteps
         }
 
         return $this->locked($connection, $build->id, function (SitemapBuild $current) use ($connection, $segment, $stream, $publication): array {
-            if ($current->step === BuildStep::Assemble && $this->layout->storeSegment($connection, $segment, $stream)) {
+            if ($current->step !== BuildStep::Assemble) {
+                return self::position($current);
+            }
+
+            $replaced = $this->layout->storedHash($connection, $segment);
+
+            // Stored before the new hash is recorded, so every recorded hash can be restored.
+            if ($stream !== null && $replaced !== null && $replaced !== $stream->hash()) {
+                $this->files->store($connection, $stream);
+            }
+
+            if ($this->layout->storeSegment($connection, $segment, $stream)) {
                 $this->builds->markChanged($connection, $stream === null ? $current->publication : $publication);
+                // Kept while the published sitemap still lists it.
+                $this->files->forget($connection, $replaced === '' ? [] : [(string) $replaced]);
             }
 
             return self::position($current);

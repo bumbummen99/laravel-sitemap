@@ -62,9 +62,9 @@ abstract class EloquentSitemapEntry extends SitemapEntrySource implements KeyedS
      * @param  list<string>|null  $keys
      * @return iterable<int|string, list<Url>>
      */
-    public function urlsByItem(?array $keys = null, ?string $afterKey = null): iterable
+    public function urlsByItem(?array $keys = null, ?string $afterKey = null, ?string $untilKey = null): iterable
     {
-        $models = $keys === null ? $this->modelsAfter($afterKey) : $this->modelsWithKeys($keys);
+        $models = $keys === null ? $this->modelsBetween($afterKey, $untilKey) : $this->modelsWithKeys($keys);
 
         foreach ($models as $model) {
             $key = $model->getKey();
@@ -77,17 +77,46 @@ abstract class EloquentSitemapEntry extends SitemapEntrySource implements KeyedS
         }
     }
 
-    /** @return iterable<Model> */
-    private function modelsAfter(?string $afterKey): iterable
+    /** @param  positive-int  $position */
+    public function itemKeyAfter(?string $afterKey, int $position): int|string|null
     {
-        $query = $this->query()->useWritePdo();
+        $query = $this->keysAfter($this->query(), $afterKey);
+        $keyName = $query->getModel()->getQualifiedKeyName();
+        $key = $query->toBase()->reorder()->orderBy($keyName)->offset($position - 1)->limit(1)->value($keyName);
 
-        if ($afterKey !== null) {
-            $model = $query->getModel();
-            $query->where($model->getQualifiedKeyName(), '>', $model->getKeyType() === 'int' ? (int) $afterKey : $afterKey);
+        return is_int($key) || is_string($key) ? $key : null;
+    }
+
+    /** @return iterable<Model> */
+    private function modelsBetween(?string $afterKey, ?string $untilKey): iterable
+    {
+        $query = $this->keysAfter($this->query(), $afterKey);
+
+        if ($untilKey !== null) {
+            $query->where($query->getModel()->getQualifiedKeyName(), '<=', $this->typedKey($query->getModel(), $untilKey));
         }
 
         return $query->lazyById(self::CHUNK_SIZE);
+    }
+
+    /**
+     * @param  Builder<covariant Model>  $query
+     * @return Builder<covariant Model>
+     */
+    private function keysAfter(Builder $query, ?string $afterKey): Builder
+    {
+        $query->useWritePdo();
+
+        if ($afterKey !== null) {
+            $query->where($query->getModel()->getQualifiedKeyName(), '>', $this->typedKey($query->getModel(), $afterKey));
+        }
+
+        return $query;
+    }
+
+    private function typedKey(Model $model, string $key): int|string
+    {
+        return $model->getKeyType() === 'int' ? (int) $key : $key;
     }
 
     /**

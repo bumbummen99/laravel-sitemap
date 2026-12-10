@@ -20,15 +20,15 @@ class SitemapRenderer
 
     /**
      * Render the URL fragments of each of the entry's models by key, each URL once per model.
-     * Without keys, render every model after the given key, in key order; an entry that does not
+     * Without keys, render every model after the given key up to the until key, in key order; an entry that does not
      * list models renders as one item. Consume each item's URLs before the next item.
      *
      * @param  list<string>|null  $keys
      * @return iterable<string, iterable<RenderedUrl>>
      */
-    public function renderItems(SitemapEntry $entry, ?array $keys = null, ?string $afterKey = null): iterable
+    public function renderItems(SitemapEntry $entry, ?array $keys = null, ?string $afterKey = null, ?string $untilKey = null): iterable
     {
-        $items = $entry instanceof KeyedSitemapEntry ? $entry->urlsByItem($keys, $afterKey) : ['' => $entry->urls()];
+        $items = $entry instanceof KeyedSitemapEntry ? $entry->urlsByItem($keys, $afterKey, $untilKey) : ['' => $entry->urls()];
 
         foreach ($items as $key => $urls) {
             yield (string) $key => $this->renderUrls($entry, self::itemKey((string) $key), $urls);

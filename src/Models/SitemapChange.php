@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Models;
 
+use Closure;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Carbon;
@@ -12,8 +13,8 @@ use SkyRaptor\LaravelSitemap\Services\SitemapChangeBatch;
 
 /**
  * Append-only log of recorded changes. Writers only insert, so concurrent transactions that
- * change the same page never contend on a shared row. Builds claim pending rows as a batch and
- * fold it into page versions when they publish.
+ * change the same page never contend on a shared row. Builds claim pending rows as a batch,
+ * together with the pending rows they supersede, and fold it into page versions when they publish.
  */
 class SitemapChange extends Model
 {
@@ -21,6 +22,11 @@ class SitemapChange extends Model
     private const int CLAIM_RANGE = 10_000;
 
     private const int INSERT_BATCH_SIZE = 1000;
+
+    private const int CLAIM_KEYS = 1000;
+
+    // Bounds the rows one publication deletes; later duplicates wait for the next build.
+    private const int MAX_SUPERSEDED = 250_000;
 
     public $timestamps = false;
 
@@ -88,22 +94,25 @@ class SitemapChange extends Model
 
     private static function claimedBatch(?string $batch = null): ?SitemapChangeBatch
     {
-        $claimed = self::query()->toBase()->useWritePdo()
-            ->when($batch === null, static fn (QueryBuilder $query): QueryBuilder => $query->whereNotNull('batch'), static fn (QueryBuilder $query): QueryBuilder => $query->where('batch', $batch))
-            ->select('batch')->selectRaw('min(id) as first_id, max(id) as last_id')
-            ->groupBy('batch')->first();
+        $batch ??= self::query()->toBase()->useWritePdo()->whereNotNull('batch')->value('batch');
 
-        return $claimed === null ? null : self::aggregate((string) $claimed->batch, (int) $claimed->first_id, (int) $claimed->last_id);
+        if ($batch === null) {
+            return null;
+        }
+
+        $claimed = self::aggregate((string) $batch);
+
+        return $claimed->isEmpty() ? null : $claimed;
     }
 
     /**
-     * IDs are assigned before commit, so a change with a lower ID can commit later. Claiming marks
-     * exactly the rows this build reads; a late commit stays unclaimed for the next build.
+     * Claim the oldest committed changes, at most one build's worth, and every pending change they
+     * supersede. IDs are assigned before commit, so a change with a lower ID can commit later;
+     * claiming marks exactly the rows this build reads, and a late commit stays for the next build.
      */
     private static function claim(): SitemapChangeBatch
     {
         $batch = bin2hex(random_bytes(16));
-        $firstId = null;
         $lastId = 0;
         $claimed = 0;
 
@@ -125,18 +134,78 @@ class SitemapChange extends Model
             $claimed += self::query()->toBase()->whereNull('batch')
                 ->whereBetween('id', [(int) $range->first_id, (int) $range->last_id])
                 ->update(['batch' => $batch]);
-            $firstId ??= (int) $range->first_id;
             $lastId = (int) $range->last_id;
         }
 
-        return $firstId === null ? SitemapChangeBatch::none() : self::aggregate($batch, $firstId, $lastId);
+        if ($claimed === 0) {
+            return SitemapChangeBatch::none();
+        }
+
+        self::claimSuperseded($batch);
+
+        return self::aggregate($batch);
+    }
+
+    /**
+     * Claim the committed pending changes that the claimed ones supersede: later changes of the
+     * same models, of pages the build re-renders as a whole, or of anything for a full rebuild.
+     * The build renders after claiming them, so it reflects them too, and folds them into the page
+     * versions when it publishes. Repeated writes therefore never pile up in the log.
+     */
+    private static function claimSuperseded(string $batch): void
+    {
+        $budget = self::MAX_SUPERSEDED;
+        $claimed = static fn (): QueryBuilder => self::query()->toBase()->useWritePdo()->where('batch', $batch);
+
+        if ($claimed()->where('full', true)->exists()) {
+            self::claimPending($batch, static fn (QueryBuilder $query): QueryBuilder => $query, $budget);
+
+            return;
+        }
+
+        $wholePages = self::wholePages($batch);
+
+        foreach ($wholePages as $page) {
+            self::claimPending($batch, static fn (QueryBuilder $query): QueryBuilder => $query->where('page', $page), $budget);
+        }
+
+        foreach (self::changedItems($batch, $wholePages) as $page => $models) {
+            foreach ($models as $model => $keys) {
+                foreach (array_chunk($keys, self::CLAIM_KEYS) as $chunk) {
+                    self::claimPending($batch, static fn (QueryBuilder $query): QueryBuilder => $query
+                        ->where('page', $page)->where('model', $model)->whereIn('model_key', $chunk), $budget);
+                }
+            }
+        }
+    }
+
+    /**
+     * Claim the pending changes in the scope, in bounded statements, until the budget is spent.
+     *
+     * @param  Closure(QueryBuilder): QueryBuilder  $scope
+     */
+    private static function claimPending(string $batch, Closure $scope, int &$budget): void
+    {
+        while ($budget > 0) {
+            $limit = min(self::CLAIM_RANGE, $budget);
+            $ids = $scope(self::query()->toBase()->useWritePdo()->whereNull('batch'))->limit($limit)->pluck('id')->all();
+
+            if ($ids === []) {
+                return;
+            }
+
+            $budget -= self::query()->toBase()->whereIn('id', $ids)->whereNull('batch')->update(['batch' => $batch]);
+
+            if (count($ids) < $limit) {
+                return;
+            }
+        }
     }
 
     /** Sum the batch per page in SQL, so memory grows with the pages changed, not the changes. */
-    private static function aggregate(string $batch, int $firstId, int $lastId): SitemapChangeBatch
+    private static function aggregate(string $batch): SitemapChangeBatch
     {
-        $rows = self::query()->toBase()->useWritePdo()
-            ->whereBetween('id', [$firstId, $lastId])->where('batch', $batch)
+        $rows = self::query()->toBase()->useWritePdo()->where('batch', $batch)
             ->select(['page', 'full'])->selectRaw('count(*) as changes, max(changed_at) as changed_at')
             ->groupBy(['page', 'full'])->get();
 
@@ -157,30 +226,43 @@ class SitemapChange extends Model
             }
         }
 
-        return SitemapChangeBatch::claimed($batch, $firstId, $lastId, $changes, $isFull, $pages, self::changedItems($batch, $firstId, $lastId));
+        $items = [];
+
+        if (! $isFull) {
+            $wholePages = self::wholePages($batch);
+            $items = array_fill_keys($wholePages, null) + self::changedItems($batch, $wholePages);
+        }
+
+        return SitemapChangeBatch::claimed($batch, $changes, $isFull, $pages, $items);
     }
 
     /**
-     * The distinct models changed per page, bounded by the batch size. A page change without a
-     * model, such as a settings change, maps to null.
+     * The pages the batch changed without naming a model, such as a settings change.
      *
-     * @return array<string, array<string, list<string>>|null>
+     * @return list<string>
      */
-    private static function changedItems(string $batch, int $firstId, int $lastId): array
+    private static function wholePages(string $batch): array
     {
-        $rows = self::query()->toBase()->useWritePdo()
-            ->whereBetween('id', [$firstId, $lastId])->where('batch', $batch)->whereNotNull('page')
+        return array_values(array_map(strval(...), self::query()->toBase()->useWritePdo()->where('batch', $batch)
+            ->whereNotNull('page')->whereNull('model_key')->distinct()->pluck('page')->all()));
+    }
+
+    /**
+     * The distinct models the batch changed per page and model class, apart from the given pages.
+     * Superseded changes repeat claimed models, so this is bounded by the batch size.
+     *
+     * @param  list<string>  $exceptPages
+     * @return array<string, array<string, list<string>>>
+     */
+    private static function changedItems(string $batch, array $exceptPages): array
+    {
+        $rows = self::query()->toBase()->useWritePdo()->where('batch', $batch)
+            ->whereNotNull('page')->whereNotNull('model_key')->whereNotIn('page', $exceptPages)
             ->distinct()->get(['page', 'model', 'model_key']);
         $items = [];
 
         foreach ($rows as $row) {
-            $page = (string) $row->page;
-
-            if ($row->model === null || $row->model_key === null) {
-                $items[$page] = null;
-            } elseif (! array_key_exists($page, $items) || $items[$page] !== null) {
-                $items[$page][(string) $row->model][] = (string) $row->model_key;
-            }
+            $items[(string) $row->page][(string) $row->model][] = (string) $row->model_key;
         }
 
         return $items;

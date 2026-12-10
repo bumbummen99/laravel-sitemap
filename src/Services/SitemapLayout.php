@@ -471,18 +471,6 @@ class SitemapLayout
         return $files;
     }
 
-    /** Every published file, assembled from the stored rows, e.g. to restore a lost cache. */
-    public function restore(Connection $connection, SitemapRenderOptions $options): SitemapFiles
-    {
-        $streams = [];
-
-        foreach ($connection->table('sitemap_segments')->orderBy('segment')->pluck('segment') as $segment) {
-            $streams[(int) $segment] = $this->renderer->assembleUrlSet($this->fragments($connection, (int) $segment), $options);
-        }
-
-        return $this->files($connection, $options, $streams);
-    }
-
     private static function segmentName(int $segment): string
     {
         return "sitemap_{$segment}.xml";

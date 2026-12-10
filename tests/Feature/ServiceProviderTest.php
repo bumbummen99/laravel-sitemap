@@ -34,8 +34,11 @@ it('creates the sitemap tables on migrate and removes them on rollback', functio
         'sitemap_segments',
         'sitemap_builds',
         'sitemap_build_entries',
+        'sitemap_build_chunks',
         'sitemap_build_keys',
         'sitemap_staged_urls',
+        'sitemap_published_files',
+        'sitemap_file_chunks',
         'sitemap_snapshots',
     ];
 

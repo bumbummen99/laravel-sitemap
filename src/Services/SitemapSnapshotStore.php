@@ -12,14 +12,13 @@ use SkyRaptor\LaravelSitemap\Models\SitemapSnapshot;
 
 /**
  * @internal The committed snapshot: which entries the stored URLs belong to, how they are laid out,
- * and its revision. Readers and builds lock it before they access the stored URLs.
+ * its revision and its files. Builds lock it before they commit.
  */
 class SitemapSnapshotStore
 {
     public function __construct(
         private readonly DatabaseManager $database,
-        private readonly SitemapLayout $layout,
-        private readonly SitemapBuildStore $builds,
+        private readonly DurableSitemapFiles $files,
     ) {}
 
     /** The published snapshot, or null before the first build. */
@@ -38,22 +37,26 @@ class SitemapSnapshotStore
     }
 
     /**
-     * @return array{revision: int, files: SitemapFiles}|null The published revision and its XML
-     *                                                        files, or null before the first build or while
-     *                                                        a build changes the stored URLs.
+     * The published files and the publication they were committed with. Available at every step of
+     * a build, which never changes the published files.
+     *
+     * @return array{publication: PublicationId, files: SitemapFiles}|null Null before the first build.
      */
     public function restorePublishedFiles(): ?array
     {
         $connection = $this->database->connection();
 
-        return $connection->transaction(function () use ($connection): ?array {
-            $snapshot = $this->lock($connection);
+        // A publication may replace the files while they are read; the next attempt reads its files.
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            $publication = $this->publishedPublication();
+            $files = $publication === null ? null : $this->files->published($connection);
 
-            return $snapshot === null || $this->builds->changesStoredUrls($connection) ? null : [
-                'revision' => $snapshot->revision,
-                'files' => $this->layout->restore($connection, $snapshot->renderOptions()),
-            ];
-        });
+            if ($publication === null || ($files !== null && $publication->equals($this->publishedPublication()))) {
+                return $files === null ? null : ['publication' => $publication, 'files' => $files];
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -85,12 +88,12 @@ class SitemapSnapshotStore
     }
 
     /**
-     * Store the revision after the locked one within the caller's transaction.
+     * Store the revision after the locked one and its files within the caller's transaction.
      *
      * @param  list<string>  $entryKeys
      * @param  PublicationId  $publication  The cache publication of the new revision.
      */
-    public function commit(Connection $connection, ?int $lockedRevision, array $entryKeys, SitemapRenderOptions $options, PublicationId $publication): void
+    public function commit(Connection $connection, ?int $lockedRevision, array $entryKeys, SitemapRenderOptions $options, PublicationId $publication, SitemapFiles $files): void
     {
         if ($publication->revision !== ($lockedRevision ?? 0) + 1) {
             throw new LogicException('The publication belongs to another revision.');
@@ -101,6 +104,7 @@ class SitemapSnapshotStore
             ['id'],
             ['entry_keys', 'render_options', 'revision', 'publication'],
         );
+        $this->files->publish($connection, $files);
     }
 
     /** The cache publication committed with the published revision, or null before the first build. */

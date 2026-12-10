@@ -31,15 +31,9 @@ enum BuildStep: string
     /** Place unplaced URLs in child sitemaps with room. */
     case Place = 'place';
 
-    /** Re-assemble each changed child sitemap and upload it to the cache. */
+    /** Re-assemble each changed child sitemap, upload it to the cache and store it. */
     case Assemble = 'assemble';
 
     /** Commit the snapshot, consume the changes and point readers at the new files. */
     case Publish = 'publish';
-
-    /** Whether the stored URLs may differ from the published sitemap, so it cannot be restored from them. */
-    public function changesStoredUrls(): bool
-    {
-        return $this !== self::Render;
-    }
 }

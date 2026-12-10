@@ -228,9 +228,13 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
 
     $waitingJobs = static fn (string $job): int => DB::table('jobs')->whereNull('reserved_at')
         ->where('payload', 'like', '%'.class_basename($job).'%')->count();
-    $assertNoPileUp = function () use ($waitingJobs, $where): void {
+    // Before Laravel 13, a retried attempt force-releases the unique lock of the follow-up queued after it.
+    $forceReleasedLocks = 0;
+    $assertNoPileUp = function () use ($waitingJobs, $where, &$forceReleasedLocks): void {
+        $waiting = $waitingJobs(GenerateSitemap::class);
+        $forceReleasedLocks = $waiting === 0 ? 0 : $forceReleasedLocks;
         // One unique follow-up plus, at most, a crashed attempt waiting for its retry.
-        $this->assertLessThanOrEqual(2, $waitingJobs(GenerateSitemap::class), 'Sitemap jobs piled up'.$where());
+        $this->assertLessThanOrEqual(2 + $forceReleasedLocks, $waiting, 'Sitemap jobs piled up'.$where());
         // At most one render per entry for the current build, plus stale ones from before a publication.
         $this->assertLessThanOrEqual(2 * count(config('laravel-sitemap.entries')), $waitingJobs(RenderSitemapEntry::class), 'Render jobs piled up'.$where());
     };
@@ -336,14 +340,23 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
     $inBuild = false;
     // Only the coordinator builds under the generation lock; parallel render jobs do not.
     $runningJobs = [];
-    Event::listen(JobProcessing::class, function (JobProcessing $event) use (&$runningJobs): void {
+    // A stalled worker loses its lock to another, so its build no longer holds off contenders.
+    $lockLost = false;
+    $releasesByOwner = property_exists(GenerateSitemap::class, 'uniqueLockOwner');
+    Event::listen(JobProcessing::class, function (JobProcessing $event) use (&$runningJobs, &$lockLost, &$forceReleasedLocks, $releasesByOwner): void {
+        $lockLost = $runningJobs === [] ? false : $lockLost;
         $runningJobs[] = $event->job->resolveName();
+
+        if (! $releasesByOwner && $event->job->resolveName() === GenerateSitemap::class && $event->job->attempts() > 1) {
+            $forceReleasedLocks++;
+        }
     });
     Event::listen([JobProcessed::class, JobExceptionOccurred::class], function () use (&$runningJobs): void {
         array_pop($runningJobs);
     });
     app()->instance(SimulatedPostsEntry::class, new SimulatedPostsEntry(function () use (
         &$inBuild,
+        &$lockLost,
         &$exercised,
         &$servers,
         &$tickWrites,
@@ -380,6 +393,7 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
                 // The worker stalls past its lock TTL; another one builds and publishes meanwhile.
                 $exercised['stalled workers']++;
                 sitemapCacheStore()->lock(SitemapSnapshotCache::LOCK_KEY)->forceRelease();
+                $lockLost = true;
                 SitemapTestModel::query()->create(['published' => true]);
                 $this->assertNotSame(GenerationAttempt::LockHeld, app(SitemapGenerator::class)->tryGeneratePending(), 'A worker could not take over an expired lock'.$where());
             }
@@ -391,14 +405,14 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
 
     $staged = [];
     $raceNextRestore = false;
-    Event::listen(WritingKey::class, function (WritingKey $event) use (&$staged, &$raceNextRestore, &$inBuild, &$exercised, &$runningJobs, $random, $where, $worker, $options, $dueJobs): void {
+    Event::listen(WritingKey::class, function (WritingKey $event) use (&$staged, &$raceNextRestore, &$inBuild, &$lockLost, &$exercised, &$runningJobs, $random, $where, $worker, $options, $dueJobs): void {
         if ($event->storeName !== 'sitemap' || preg_match('/\Asitemap:publication:(\d+-[a-f0-9]{32})\z/', $event->key, $matches) !== 1) {
             return;
         }
 
         $staged[$matches[1]] = true;
 
-        if (! $inBuild && end($runningJobs) === GenerateSitemap::class && $random->getInt(1, 100) <= 30) {
+        if (! $inBuild && ! $lockLost && end($runningJobs) === GenerateSitemap::class && $random->getInt(1, 100) <= 30) {
             // Another worker server takes the job queued by a new change and finds this build publishing.
             $exercised['contended workers']++;
             $inBuild = true;

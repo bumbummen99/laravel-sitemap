@@ -28,6 +28,8 @@ return new class extends Migration
             $table->char('batch', 32)->nullable();
             // Covers page version and last modification reads.
             $table->index(['page', 'changed_at']);
+            // Covers claimed batches, and finding the pending changes a claimed change supersedes.
+            $table->index(['batch', 'page', 'model', 'model_key']);
         });
 
         // One row per rendered URL. A build replaces only the rows of the items it rendered.
@@ -60,6 +62,24 @@ return new class extends Migration
             $table->timestamp('modified_at')->nullable();
             $table->boolean('dirty')->default(false);
             $table->index(['dirty', 'segment']);
+            $table->index('hash');
+        });
+
+        // The published files, so the published sitemap is restored as published at any build step.
+        Schema::create('sitemap_published_files', function (Blueprint $table): void {
+            $table->string('name')->primary();
+            $table->char('hash', 32);
+            $table->unsignedBigInteger('size');
+            $table->index('hash');
+        });
+
+        // The content of every published or assembled file, in chunks addressed by the file's hash.
+        Schema::create('sitemap_file_chunks', function (Blueprint $table): void {
+            $table->char('hash', 32);
+            $table->unsignedInteger('chunk');
+            // Base64, because a chunk may end within a multibyte character.
+            $table->longText('data');
+            $table->primary(['hash', 'chunk']);
         });
 
         // The build in progress: what it renders and its position, so any process resumes it in
@@ -83,13 +103,25 @@ return new class extends Migration
             $table->boolean('changed')->default(false);
         });
 
-        // What the build renders of each outdated entry, and how far it got.
+        // What the build renders of each outdated entry, and how far it is split into chunks. An
+        // entry is rendered once every chunk is reserved and none is left to stage.
         Schema::create('sitemap_build_entries', function (Blueprint $table): void {
             $table->string('entry_key', 64)->primary();
-            // Without keys, the whole entry: its cursor is the last rendered model key.
+            // Without keys, the whole entry: its cursor is the last reserved model key.
             $table->boolean('whole');
             $table->text('cursor')->nullable();
-            $table->boolean('rendered')->default(false);
+            $table->boolean('reserved')->default(false);
+        });
+
+        // Chunks of entries being rendered, each by one worker at a time until its lease lapses.
+        Schema::create('sitemap_build_chunks', function (Blueprint $table): void {
+            $table->id();
+            $table->string('entry_key', 64);
+            // The models after and up to these keys, or build key IDs; null means unbounded.
+            $table->text('after_key')->nullable();
+            $table->text('until_key')->nullable();
+            $table->unsignedBigInteger('leased_until');
+            $table->index(['entry_key', 'leased_until']);
         });
 
         // The models to re-render of entries that are not rendered as a whole.
@@ -126,8 +158,11 @@ return new class extends Migration
     {
         Schema::dropIfExists('sitemap_snapshots');
         Schema::dropIfExists('sitemap_staged_urls');
+        Schema::dropIfExists('sitemap_build_chunks');
         Schema::dropIfExists('sitemap_build_keys');
         Schema::dropIfExists('sitemap_build_entries');
+        Schema::dropIfExists('sitemap_file_chunks');
+        Schema::dropIfExists('sitemap_published_files');
         Schema::dropIfExists('sitemap_builds');
         Schema::dropIfExists('sitemap_segments');
         Schema::dropIfExists('sitemap_urls');

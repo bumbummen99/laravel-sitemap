@@ -113,16 +113,25 @@ class SitemapBuildStore
     /** Remove the locked build once it published. */
     public function finish(Connection $connection): void
     {
+        $connection->table('sitemap_build_chunks')->delete();
         $connection->table('sitemap_build_keys')->delete();
         $connection->table('sitemap_build_entries')->delete();
         $connection->table('sitemap_builds')->where('id', self::ID)->delete();
     }
 
-    /** @return array<string, bool> Whether each outdated entry not rendered yet renders as a whole, by key. */
+    /**
+     * Entries not rendered yet: with chunks left to reserve or to stage.
+     *
+     * @return array<string, bool> Whether each renders as a whole, by key.
+     */
     public function unrenderedEntries(?Connection $connection = null): array
     {
         return ($connection ?? $this->database->connection())->table('sitemap_build_entries')->useWritePdo()
-            ->where('rendered', false)->orderBy('entry_key')->pluck('whole', 'entry_key')
+            ->where(static fn (QueryBuilder $query): QueryBuilder => $query->where('reserved', false)->orWhereExists(
+                static fn (QueryBuilder $chunks): QueryBuilder => $chunks->from('sitemap_build_chunks')
+                    ->whereColumn('sitemap_build_chunks.entry_key', 'sitemap_build_entries.entry_key'),
+            ))
+            ->orderBy('entry_key')->pluck('whole', 'entry_key')
             ->map(static fn (mixed $whole): bool => (bool) $whole)->all();
     }
 
@@ -139,26 +148,93 @@ class SitemapBuildStore
     }
 
     /**
-     * How far the entry is rendered, optionally locked within the caller's transaction.
+     * How far the entry is split into chunks, locked within the caller's transaction, so one
+     * process at a time reserves the entry's next chunk.
      *
-     * @return array{whole: bool, cursor: string|null, rendered: bool}|null
+     * @return array{whole: bool, cursor: string|null, reserved: bool}|null
      */
-    public function renderProgress(Connection $connection, string $entryKey, bool $lock = false): ?array
+    public function lockReservations(Connection $connection, string $entryKey): ?array
     {
-        $row = $connection->table('sitemap_build_entries')->useWritePdo()->where('entry_key', $entryKey)
-            ->when($lock, static fn (QueryBuilder $query): QueryBuilder => $query->lockForUpdate())->first();
+        $row = $connection->table('sitemap_build_entries')->useWritePdo()->where('entry_key', $entryKey)->lockForUpdate()->first();
 
         return $row === null ? null : [
             'whole' => (bool) $row->whole,
             'cursor' => $row->cursor === null ? null : (string) $row->cursor,
-            'rendered' => (bool) $row->rendered,
+            'reserved' => (bool) $row->reserved,
         ];
     }
 
-    public function saveRenderProgress(Connection $connection, string $entryKey, ?string $cursor, bool $rendered): void
+    /**
+     * Lease the entry's next chunk up to the until key, or the rest of it when that is null.
+     * Hold the entry's reservation lock.
+     */
+    public function reserveChunk(Connection $connection, string $entryKey, bool $whole, ?string $afterKey, ?string $untilKey, int $leasedUntil): RenderChunk
     {
+        $id = $connection->table('sitemap_build_chunks')->insertGetId([
+            'entry_key' => $entryKey,
+            'after_key' => $afterKey,
+            'until_key' => $untilKey,
+            'leased_until' => $leasedUntil,
+        ]);
         $connection->table('sitemap_build_entries')->where('entry_key', $entryKey)
-            ->update(['cursor' => $cursor, 'rendered' => $rendered]);
+            ->update(['cursor' => $untilKey, 'reserved' => $untilKey === null]);
+
+        return new RenderChunk((int) $id, $entryKey, $whole, $afterKey, $untilKey);
+    }
+
+    /**
+     * Lease a chunk of the entry again whose worker presumably stopped: one whose lease lapsed, or
+     * any when taking over. Hold the entry's reservation lock.
+     */
+    public function leaseChunkAgain(Connection $connection, string $entryKey, bool $whole, int $now, int $leasedUntil, bool $takeOver): ?RenderChunk
+    {
+        $row = $connection->table('sitemap_build_chunks')->useWritePdo()->where('entry_key', $entryKey)
+            ->when(! $takeOver, static fn (QueryBuilder $query): QueryBuilder => $query->where('leased_until', '<', $now))
+            ->orderBy('leased_until')->first();
+
+        if ($row === null) {
+            return null;
+        }
+
+        $connection->table('sitemap_build_chunks')->where('id', $row->id)->update(['leased_until' => $leasedUntil]);
+
+        return new RenderChunk(
+            (int) $row->id,
+            $entryKey,
+            $whole,
+            $row->after_key === null ? null : (string) $row->after_key,
+            $row->until_key === null ? null : (string) $row->until_key,
+        );
+    }
+
+    /** Let any worker lease the chunk again right away, e.g. after rendering it failed. */
+    public function expireLease(Connection $connection, RenderChunk $chunk): void
+    {
+        $connection->table('sitemap_build_chunks')->where('id', $chunk->id)->update(['leased_until' => 0]);
+    }
+
+    /**
+     * Remove the chunk once staged, within the caller's transaction.
+     *
+     * @return bool Whether it was still left, or another worker staged it first.
+     */
+    public function completeChunk(Connection $connection, RenderChunk $chunk): bool
+    {
+        return $connection->table('sitemap_build_chunks')->where('id', $chunk->id)->delete() === 1;
+    }
+
+    /**
+     * The ID of the entry's model key to re-render at the given position after the given ID.
+     *
+     * @param  positive-int  $position
+     */
+    public function keyIdAfter(Connection $connection, string $entryKey, int $afterId, int $position): ?int
+    {
+        $id = $connection->table('sitemap_build_keys')->useWritePdo()
+            ->where('entry_key', $entryKey)->where('id', '>', $afterId)
+            ->orderBy('id')->offset($position - 1)->limit(1)->value('id');
+
+        return $id === null ? null : (int) $id;
     }
 
     /**
@@ -166,19 +242,12 @@ class SitemapBuildStore
      *
      * @return array<int, string> Item keys by row ID.
      */
-    public function keys(Connection $connection, string $entryKey, int $afterId, int $limit): array
+    public function keys(Connection $connection, string $entryKey, int $afterId, int $limit, ?int $untilId = null): array
     {
         return $connection->table('sitemap_build_keys')->useWritePdo()
             ->where('entry_key', $entryKey)->where('id', '>', $afterId)
+            ->when($untilId !== null, static fn (QueryBuilder $query): QueryBuilder => $query->where('id', '<=', $untilId))
             ->orderBy('id')->limit($limit)->pluck('item_key', 'id')
             ->map(strval(...))->all();
-    }
-
-    /** Whether the stored URLs may differ from the published sitemap, while the snapshot lock is held. */
-    public function changesStoredUrls(Connection $connection): bool
-    {
-        $step = $connection->table('sitemap_builds')->useWritePdo()->where('id', self::ID)->value('step');
-
-        return is_string($step) && BuildStep::from($step)->changesStoredUrls();
     }
 }

@@ -7,8 +7,8 @@ namespace SkyRaptor\LaravelSitemap\Contracts;
 use Spatie\Sitemap\Tags\Url;
 
 /**
- * A sitemap entry listing models, so a build re-renders only the models that changed, and renders
- * the whole entry in resumable chunks.
+ * A sitemap entry listing models, so a build re-renders only the models that changed, and splits
+ * a whole render into chunks of models that workers render in parallel.
  */
 interface KeyedSitemapEntry extends SitemapEntry
 {
@@ -24,11 +24,20 @@ interface KeyedSitemapEntry extends SitemapEntry
 
     /**
      * The URLs of each listed model by its key: of only the given keys, or else of every model
-     * after the given key, in ascending key order. A key that yields nothing, such as a deleted
-     * or hidden model, no longer has URLs.
+     * after the given key and up to the until key, in ascending key order. A key that yields
+     * nothing, such as a deleted or hidden model, no longer has URLs.
      *
      * @param  list<string>|null  $keys
      * @return iterable<int|string, iterable<Url>>
      */
-    public function urlsByItem(?array $keys = null, ?string $afterKey = null): iterable;
+    public function urlsByItem(?array $keys = null, ?string $afterKey = null, ?string $untilKey = null): iterable;
+
+    /**
+     * The key of the listed model at the given position after the given key, in ascending key
+     * order, or null when fewer models follow. Splits a whole render into chunks that several
+     * workers render in parallel, so it should only read keys.
+     *
+     * @param  positive-int  $position
+     */
+    public function itemKeyAfter(?string $afterKey, int $position): int|string|null;
 }
