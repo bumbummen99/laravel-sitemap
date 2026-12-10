@@ -7,14 +7,12 @@ use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry as SitemapEntryContract;
 use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Http\Controllers\SitemapController;
-use SkyRaptor\LaravelSitemap\Services\RenderedEntry;
 use SkyRaptor\LaravelSitemap\Services\SitemapFiles;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
-use SkyRaptor\LaravelSitemap\Services\SitemapRenderer;
 use SkyRaptor\LaravelSitemap\Services\SitemapRenderOptions;
 use SkyRaptor\LaravelSitemap\Services\TemporarySitemapStream;
 use Spatie\Sitemap\Tags\Url;
@@ -22,12 +20,14 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 
 function renderSitemapEntry(SitemapEntryContract $entry): SitemapFiles
 {
-    $renderer = new SitemapRenderer;
+    if (! Schema::hasTable('sitemap_urls')) {
+        (require __DIR__.'/../../database/migrations/2026_01_01_000000_create_sitemap_tables.php')->up();
+    }
 
-    return $renderer->assemble(
-        [$renderer->renderEntry($entry)],
-        SitemapRenderOptions::fromConfiguration(),
-    );
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+
+    return app(SitemapGenerator::class)->generate() ?? throw new RuntimeException('The sitemap was not published.');
 }
 
 function streamedSitemapHash(StreamedResponse $response): string
@@ -70,7 +70,8 @@ it('renders image metadata from a custom URL tag', function (): void {
         ->toBe('https://example.test/images/static.jpg');
 });
 
-it('captures URL tags and the index date before a custom entry mutates them', function (): void {
+it('captures URL tags before a custom entry mutates them', function (): void {
+    Carbon::setTestNow('2026-02-01 UTC');
     $entry = new class(Carbon::parse('2026-01-02 UTC')) implements SitemapEntryContract
     {
         public function __construct(private Carbon $modifiedAt) {}
@@ -106,7 +107,7 @@ it('captures URL tags and the index date before a custom entry mutates them', fu
         ->and((string) $first->url->lastmod)->toBe('2026-01-02T00:00:00+00:00')
         ->and((string) $second->url->loc)->toBe('https://example.test/second')
         ->and((string) $second->url->lastmod)->toBe('2026-01-03T00:00:00+00:00')
-        ->and((string) $index->sitemap[1]->lastmod)->toBe('2026-01-02T00:00:00+00:00');
+        ->and((string) $index->sitemap[1]->lastmod)->toBe('2026-02-01T00:00:00+00:00');
 });
 
 it('rejects a sitemap size limit outside the protocol maximum', function (): void {
@@ -228,7 +229,7 @@ it('builds and restores a large sitemap within a 128 MiB PHP allocation budget',
         ->and($restorePeak)->toBeLessThan(128 * 1024 * 1024);
 });
 
-it('streams a media-heavy split publication within 128 MiB with optional compression', function (bool $compression): void {
+it('streams a media-heavy split publication within 128 MiB', function (): void {
     $this->loadSitemapMigrations();
     $entry = new class implements SitemapEntryContract
     {
@@ -263,7 +264,6 @@ it('streams a media-heavy split publication within 128 MiB with optional compres
     config([
         'cache.stores.sitemap_disk' => ['driver' => 'file', 'path' => $this->localSitemapPath.'/shared'],
         'laravel-sitemap.cache_store' => 'sitemap_disk',
-        'laravel-sitemap.compression' => $compression,
         'laravel-sitemap.entries' => [$entry::class],
     ]);
 
@@ -302,45 +302,30 @@ it('streams a media-heavy split publication within 128 MiB with optional compres
         expect(streamedSitemapHash($response))->toBe($expected);
     }
     expect(memory_get_peak_usage())->toBeLessThan(128 * 1024 * 1024);
-})->with(['compressed' => true, 'uncompressed' => false]);
-
-it('stores bounded entry chunks and rejects incomplete or corrupted snapshots', function (bool $compression, string $damage): void {
-    $this->loadSitemapMigrations();
-    config(['laravel-sitemap.compression' => $compression]);
-    $xml = '<url><loc>https://example.test/large</loc>'.str_repeat('x', 600_000).'</url>';
-    $entry = RenderedEntry::fromFragments(null, ['https://example.test/large' => $xml]);
-    $reference = $entry->persist(DB::connection());
-    $chunks = DB::table('sitemap_entry_chunks')->orderBy('position')->get();
-
-    expect($chunks)->toHaveCount(3);
-    foreach ($chunks as $chunk) {
-        expect(strlen($chunk->data))->toBeLessThanOrEqual(350_000)
-            ->and((bool) $chunk->compressed)->toBe($compression && function_exists('gzencode'));
-    }
-    expect(iterator_to_array(RenderedEntry::fromStorage(null, $reference)->fragments()))
-        ->toBe(['https://example.test/large' => $xml]);
-
-    $chunk = $damage === 'middle' ? $chunks[1] : $chunks[2];
-    $query = DB::table('sitemap_entry_chunks')->where('data_id', $chunk->data_id)->where('position', $chunk->position);
-
-    if ($damage === 'corruption') {
-        $query->update(['data' => base64_encode('corrupted'), 'compressed' => false]);
-    } else {
-        $query->delete();
-    }
-
-    expect(fn () => RenderedEntry::fromStorage(null, $reference))->toThrow(RuntimeException::class);
-})->with([true, false])->with(['middle', 'trailing', 'corruption']);
+});
 
 it('renders many small child sitemaps without retaining an open handle per file', function (): void {
     config(['laravel-sitemap.max_tags_per_sitemap' => 1]);
-    $renderer = app(SitemapRenderer::class);
-    $entry = RenderedEntry::fromFragments(null, (static function (): iterable {
-        for ($index = 0; $index < 1200; $index++) {
-            yield "https://example.test/$index" => "<url><loc>https://example.test/$index</loc></url>";
+    $entry = new class implements SitemapEntryContract
+    {
+        public function modificationPage(): ?string
+        {
+            return null;
         }
-    })());
-    $files = $renderer->assemble([$entry], SitemapRenderOptions::fromConfiguration());
+
+        public function getLastModificationDate(): ?CarbonInterface
+        {
+            return null;
+        }
+
+        public function urls(): iterable
+        {
+            for ($index = 0; $index < 1200; $index++) {
+                yield Url::create("https://example.test/$index");
+            }
+        }
+    };
+    $files = renderSitemapEntry($entry);
 
     expect(count($files))->toBe(1201)
         ->and($files['sitemap_1199.xml'])->toContain('https://example.test/1199')

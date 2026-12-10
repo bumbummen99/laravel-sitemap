@@ -235,6 +235,7 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
         $this->assertLessThanOrEqual(2 * count(config('laravel-sitemap.entries')), $waitingJobs(RenderSitemapEntry::class), 'Render jobs piled up'.$where());
     };
 
+    // Popular posts are written repeatedly; each write still records its own change.
     $randomIds = static function (int $count) use ($random): array {
         $maxId = (int) SitemapTestModel::query()->max('id');
         $ids = [];
@@ -242,7 +243,7 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
             $ids[] = $random->getInt(1, $maxId);
         }
 
-        return array_values(array_unique($ids));
+        return $ids;
     };
 
     // Writes from other web servers, applied set-based: each still records its own change.
@@ -259,25 +260,35 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
         $posts = DB::table('sitemap_test_models');
 
         DB::transaction(static function () use ($writes, $now, $pages, $creates, $toggles, $deletes, $posts, $randomIds): void {
+            $written = [];
+
             if ($creates > 0) {
+                $firstId = (int) $posts->clone()->max('id') + 1;
                 $posts->clone()->insert(array_fill(0, $creates, ['published' => true, 'created_at' => $now, 'updated_at' => $now]));
+                array_push($written, ...range($firstId, $firstId + $creates - 1));
             }
 
             foreach (array_chunk($randomIds($writes - $creates - $toggles - $deletes), 500) as $ids) {
                 $posts->clone()->whereIn('id', $ids)->update(['updated_at' => $now]);
+                array_push($written, ...$ids);
             }
 
             foreach (array_chunk($randomIds($toggles), 500) as $ids) {
                 $posts->clone()->whereIn('id', $ids)->update(['published' => DB::raw('NOT published'), 'updated_at' => $now]);
+                array_push($written, ...$ids);
             }
 
-            $posts->clone()->whereIn('id', $randomIds($deletes))->delete();
+            $deleted = $randomIds($deletes);
+            $posts->clone()->whereIn('id', $deleted)->delete();
+            array_push($written, ...$deleted);
 
-            // Their dispatches collapse into the one unique build job.
+            // Each write records its post's change, as TracksSitemapChanges would; their dispatches
+            // collapse into the one unique build job.
             SitemapChanges::record($pages);
-            $change = static fn (string $page): array => ['page' => $page, 'full' => false, 'changed_at' => $now->toDateTimeString()];
-            $changes = array_merge(...array_fill(0, $writes - 1, array_map($change, $pages)));
-            foreach (array_chunk($changes, 500) as $rows) {
+            $change = static fn (int $id): array => array_map(static fn (string $page): array => [
+                'page' => $page, 'model' => SitemapTestModel::class, 'model_key' => (string) $id, 'full' => false, 'changed_at' => $now->toDateTimeString(),
+            ], $pages);
+            foreach (array_chunk(array_merge(...array_map($change, $written)), 500) as $rows) {
                 DB::table('sitemap_changes')->insert($rows);
             }
         });
@@ -529,9 +540,11 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
         ->and(SitemapChange::hasPending())->toBeFalse()
         ->and(DB::table('jobs')->count())->toBe(0)
         ->and(DB::table('failed_jobs')->count())->toBe(0)
-        ->and(DB::table('sitemap_entry_result_candidates')->count())->toBe(0);
+        ->and(DB::table('sitemap_staged_scopes')->count())->toBe(0)
+        ->and(DB::table('sitemap_staged_urls')->count())->toBe(0)
+        ->and(DB::table('sitemap_urls')->whereNull('segment')->count())->toBe(0);
 
-    // No leftovers: only the active publication remains in the cache, and no orphaned entry data.
+    // No leftovers: only the active publication remains in the cache, and no staged URLs.
     $active = app(SitemapSnapshotCache::class)->activePublicationId();
     $publications = app(CachedPublications::class);
     expect($active)->not->toBeNull()
@@ -541,9 +554,6 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
             expect($publications->read(new PublicationId($publicationId)))->toBeNull();
         }
     }
-
-    $referencedChunks = DB::table('sitemap_entry_results')->where('data_chunks', '>', 0)->distinct()->orderBy('data_id')->pluck('data_id')->all();
-    expect(DB::table('sitemap_entry_chunks')->distinct()->orderBy('data_id')->pluck('data_id')->all())->toBe($referencedChunks);
 
     foreach ($servers as $directory) {
         $copies = File::directories($directory);

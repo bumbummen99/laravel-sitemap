@@ -19,9 +19,7 @@ trait TracksSitemapChanges
                     return;
                 }
 
-                $pages = app(LaravelSitemap::class)->pagesForModel($model, $event);
-
-                SitemapChanges::record($pages, $model->getConnectionName());
+                SitemapChanges::recordModel(app(LaravelSitemap::class)->pagesForModel($model, $event), $model);
             });
         }
     }

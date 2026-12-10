@@ -3,10 +3,6 @@
 declare(strict_types=1);
 
 return [
-    // Compress persisted entry chunks when zlib is available. Disable across the whole fleet
-    // before generating snapshots if any reader lacks zlib; existing compressed data still needs it.
-    'compression' => true,
-
     'entries' => [],
 
     // 'queue' rebuilds on a worker; 'request' rebuilds in the next sitemap request;

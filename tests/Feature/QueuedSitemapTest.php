@@ -32,7 +32,6 @@ use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 use SkyRaptor\LaravelSitemap\Services\CachedPublications;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Services\PublicationId;
-use SkyRaptor\LaravelSitemap\Services\RenderedEntry;
 use SkyRaptor\LaravelSitemap\Services\SitemapChangeBatch;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 use SkyRaptor\LaravelSitemap\Services\SitemapFiles;
@@ -612,7 +611,7 @@ it('retries every entry after a full rebuild fails during assembly', function ()
         $failIndexRendering = false;
     }
 
-    expect(DB::table('sitemap_snapshots')->value('full_version'))->toBe(0)
+    expect(DB::table('sitemap_snapshots')->value('revision'))->toBe(1)
         ->and($renders)->toBe(2);
 
     Queue::fake([GenerateSitemap::class]);
@@ -620,9 +619,9 @@ it('retries every entry after a full rebuild fails during assembly', function ()
     Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
 
     // The entries rendered in parallel were staged before assembly failed, so the retry reuses them.
-    expect(DB::table('sitemap_snapshots')->value('full_version'))->toBe(1)
+    expect(DB::table('sitemap_snapshots')->value('revision'))->toBe(2)
         ->and($renders)->toBe(2)
-        ->and(DB::table('sitemap_entry_result_candidates')->exists())->toBeFalse();
+        ->and(DB::table('sitemap_staged_scopes')->exists())->toBeFalse();
 });
 
 it('serves the stored sitemap on a cold read when the cache rejects it', function (): void {
@@ -712,7 +711,7 @@ it('republishes a committed sitemap when the job retries after a failed cache pu
     expect(DB::table('sitemap_snapshots')->value('revision'))->toBe($revision);
 });
 
-it('omits lastmod until an entry knows its modification date', function (): void {
+it('dates child sitemaps by their last change and omits URL lastmod until an entry knows it', function (): void {
     Queue::fake([GenerateSitemap::class]);
     $entry = new CallbackSitemapEntry(fn (): string => 'https://example.test/callback');
     app()->instance($entry::class, $entry);
@@ -720,21 +719,21 @@ it('omits lastmod until an entry knows its modification date', function (): void
         'laravel-sitemap.entries' => [$entry::class, SitemapTestEntry::class],
         'laravel-sitemap.max_tags_per_sitemap' => 1,
     ]);
+    $this->travelTo(Carbon::parse('2026-01-02 UTC'));
 
     Bus::dispatchNow(new GenerateSitemap);
 
-    $this->get('/sitemap.xml')->assertOk()->assertSee('sitemap_1.xml', false)->assertDontSee('<lastmod>', false);
     $this->get('/sitemap_0.xml')->assertOk()->assertSee('https://example.test/callback', false)->assertDontSee('<lastmod>', false);
     $this->get('/sitemap_1.xml')->assertOk()->assertSee('https://example.test/test', false)->assertDontSee('<lastmod>', false);
 
     $this->travelTo(Carbon::parse('2026-01-03 UTC'));
     SitemapChanges::record([$entry->modificationPage()]);
-    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
+    Bus::dispatchNow(new GenerateSitemap);
 
     $index = new SimpleXMLElement($this->get('/sitemap.xml')->assertOk()->getContent());
     $callback = new SimpleXMLElement($this->get('/sitemap_0.xml')->assertOk()->getContent());
     expect((string) $index->sitemap[0]->lastmod)->toBe('2026-01-03T00:00:00+00:00')
-        ->and(isset($index->sitemap[1]->lastmod))->toBeFalse()
+        ->and((string) $index->sitemap[1]->lastmod)->toBe('2026-01-02T00:00:00+00:00')
         ->and((string) $callback->url->lastmod)->toBe('2026-01-03T00:00:00+00:00');
     $this->get('/sitemap_1.xml')->assertOk()->assertDontSee('<lastmod>', false);
 });
@@ -754,9 +753,9 @@ it('replaces an outdated publication left by a cache swap during recovery', func
     $previousPayloadKey = 'sitemap:publication:'.$previousPointer;
     $previousPayload = $cache->get($previousPayloadKey);
     $previousChunks = [];
-    foreach ($previousPayload['files'] as $name => $metadata) {
+    foreach ($previousPayload['files'] as $metadata) {
         for ($index = 0; $index < $metadata['chunks']; $index++) {
-            $key = $previousPayloadKey.':'.$name.':'.$index;
+            $key = 'sitemap:file:'.$metadata['hash'].':'.$index;
             $previousChunks[$key] = $cache->get($key);
         }
     }
@@ -831,17 +830,7 @@ it('refreshes entries according to the rebuild requested', function (bool $fullB
     }
 })->with(['incremental rebuild' => [false], 'forced full rebuild' => [true]]);
 
-it('stores the full-build revision once with the published snapshot', function (): void {
-    Queue::fake([GenerateSitemap::class]);
-    Bus::dispatchNow(new GenerateSitemap);
-
-    $this->artisan('sitemap:generate')->assertSuccessful();
-    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
-
-    expect(DB::table('sitemap_snapshots')->value('full_version'))->toBe(1);
-});
-
-it('prunes persisted results when an entry is removed from configuration', function (): void {
+it('removes the stored URLs of an entry removed from configuration', function (): void {
     config(['laravel-sitemap.entries' => [SitemapTestEntry::class, SitemapPostsEntry::class]]);
     DB::table('sitemap_test_models')->insert([
         'published' => true,
@@ -851,13 +840,13 @@ it('prunes persisted results when an entry is removed from configuration', funct
 
     Bus::dispatchNow(new GenerateSitemap);
 
-    expect(DB::table('sitemap_entry_results')->count())->toBe(2);
+    expect(DB::table('sitemap_urls')->distinct()->count('entry_key'))->toBe(2);
 
     config(['laravel-sitemap.entries' => [SitemapTestEntry::class]]);
     SitemapChanges::requestFullRebuild();
     Bus::dispatchNow(new GenerateSitemap);
 
-    expect(DB::table('sitemap_entry_results')->count())->toBe(1);
+    expect(DB::table('sitemap_urls')->distinct()->count('entry_key'))->toBe(1);
     $this->get('/sitemap.xml')->assertOk()->assertDontSee('https://example.test/blog/1', false);
 });
 
@@ -919,7 +908,7 @@ it('splits large sitemaps into cached files served through the sitemap routes', 
     $this->get('/sitemap_1.xml')->assertOk()->assertSee('https://example.test/blog/4', false);
 });
 
-it('updates a child sitemap lastmod when an earlier entry becomes empty', function (): void {
+it('re-assembles only the child sitemap whose URLs an emptied entry removed', function (): void {
     config([
         'laravel-sitemap.max_tags_per_sitemap' => 2,
     ]);
@@ -988,7 +977,7 @@ it('updates a child sitemap lastmod when an earlier entry becomes empty', functi
 
     expect($childDates)->toEqual([
         '/sitemap_0.xml' => '2026-01-03 00:00:00',
-        '/sitemap_1.xml' => '2026-01-03 00:00:00',
+        '/sitemap_1.xml' => '2026-01-02 00:00:00',
     ]);
 
     $child = new SimpleXMLElement($this->get('/sitemap_0.xml')->assertOk()->getContent());
@@ -1001,7 +990,10 @@ it('updates a child sitemap lastmod when an earlier entry becomes empty', functi
             ->toBe('2026-01-01 00:00:00');
     }
 
-    expect($locations)->toBe(['https://example.test/remaining/2', 'https://example.test/remaining/3']);
+    // The other URLs keep their child sitemaps, so crawlers need not fetch sitemap_1.xml again.
+    expect($locations)->toBe(['https://example.test/remaining/2']);
+    $this->get('/sitemap_1.xml')->assertOk()
+        ->assertSee('https://example.test/remaining/3', false)->assertSee('https://example.test/remaining/4', false);
 });
 
 it('does not invalidate the page cache or queue a build for a rolled back change', function (): void {
@@ -1127,7 +1119,7 @@ it('publishes a build and keeps a concurrent change pending for the next one', f
         ->assertDontSee('https://example.test/previous', false);
 });
 
-it('writes entry data before locking the rebuild row that tracked writes update', function (): void {
+it('stages rendered URLs before locking the rebuild row that tracked writes update', function (): void {
     Queue::fake([GenerateSitemap::class]);
     $queries = [];
     DB::listen(static function (QueryExecuted $query) use (&$queries): void {
@@ -1136,7 +1128,7 @@ it('writes entry data before locking the rebuild row that tracked writes update'
 
     Bus::dispatchNow(new GenerateSitemap);
 
-    $chunkWrites = array_keys(array_filter($queries, static fn (string $sql): bool => str_starts_with($sql, 'insert into sitemap_entry_chunks ')));
+    $chunkWrites = array_keys(array_filter($queries, static fn (string $sql): bool => str_starts_with($sql, 'insert into sitemap_staged_urls ')));
     $rebuildLocks = array_keys(array_filter($queries, static fn (string $sql): bool => str_starts_with($sql, 'insert into sitemap_rebuilds ')));
 
     expect($chunkWrites)->not->toBeEmpty()
@@ -1144,24 +1136,28 @@ it('writes entry data before locking the rebuild row that tracked writes update'
         ->and(max($chunkWrites))->toBeLessThan(min($rebuildLocks));
 });
 
-it('stores empty entries without chunks and sweeps chunks a killed build never staged', function (): void {
+it('sweeps URLs that a killed build staged but never committed', function (): void {
     Queue::fake([GenerateSitemap::class]);
     config(['laravel-sitemap.entries' => [SitemapTestEntry::class, SitemapPostsEntry::class]]);
 
     Bus::dispatchNow(new GenerateSitemap);
-    RenderedEntry::fromFragments(null, ['https://example.test/killed' => '<url/>'])->persist(DB::connection());
-    $emptyEntry = DB::table('sitemap_entry_results')->where('entry_key', hash('sha256', SitemapPostsEntry::class))->first();
-
-    expect($emptyEntry->data_chunks)->toEqual(0)
-        ->and(DB::table('sitemap_entry_chunks')->where('data_id', $emptyEntry->data_id)->exists())->toBeFalse();
+    DB::table('sitemap_staged_urls')->insert([
+        'stage' => str_repeat('a', 32),
+        'item_key' => '',
+        'url_hash' => hash('xxh128', 'https://example.test/killed'),
+        'xml' => '<url><loc>https://example.test/killed</loc></url>',
+        'xml_hash' => hash('xxh128', '<url><loc>https://example.test/killed</loc></url>'),
+        'bytes' => 48,
+    ]);
 
     SitemapTestModel::query()->create();
     Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
     sitemapCacheStore()->flush();
 
-    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/blog/1', false);
-    expect(DB::table('sitemap_entry_chunks')->distinct()->orderBy('data_id')->pluck('data_id')->all())
-        ->toBe(DB::table('sitemap_entry_results')->where('data_chunks', '>', 0)->orderBy('data_id')->pluck('data_id')->all());
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/blog/1', false)
+        ->assertDontSee('https://example.test/killed', false);
+    expect(DB::table('sitemap_staged_urls')->exists())->toBeFalse()
+        ->and(DB::table('sitemap_staged_scopes')->exists())->toBeFalse();
 });
 
 it('removes cache publications that a killed build staged but never activated', function (): void {
@@ -1196,6 +1192,8 @@ it('removes superseded cache publications as soon as a newer revision is publish
     $superseded = $publications->stage(1, SitemapFiles::fromArray(['sitemap.xml' => '<superseded/>']));
     $inFlight = $publications->stage(3, SitemapFiles::fromArray(['sitemap.xml' => '<in-flight/>']));
 
+    // A full rebuild with new options publishes the next revision; an identical one would publish nothing.
+    config(['laravel-sitemap.max_tags_per_sitemap' => 1]);
     SitemapChanges::requestFullRebuild();
     Bus::dispatchNow(new GenerateSitemap);
 
@@ -1355,8 +1353,8 @@ it('rejects a stale build when another worker already completed the same request
     SitemapChanges::requestFullRebuild();
 
     expect($generator->generate())->toBeNull()
-        ->and(DB::table('sitemap_entry_chunks')->distinct()->pluck('data_id')->all())
-        ->toBe([DB::table('sitemap_entry_results')->value('data_id')]);
+        ->and(DB::table('sitemap_staged_urls')->exists())->toBeFalse()
+        ->and(DB::table('sitemap_urls')->pluck('xml')->implode(''))->not->toContain('https://example.test/stale');
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/winner', false)
         ->assertDontSee('https://example.test/stale', false);
 
@@ -1570,7 +1568,7 @@ it('recovers after the database snapshot rolls back but the cache does not', fun
     config(['laravel-sitemap.entries' => [$entry::class], 'laravel-sitemap.generation' => $mode]);
     $generator = app(SitemapGenerator::class);
     $generator->generate();
-    $tables = ['sitemap_snapshots', 'sitemap_entry_results', 'sitemap_rebuilds', 'sitemap_page_modifications', 'sitemap_entry_chunks'];
+    $tables = ['sitemap_snapshots', 'sitemap_urls', 'sitemap_segments', 'sitemap_rebuilds', 'sitemap_page_modifications'];
     $backup = [];
 
     foreach ($tables as $table) {
@@ -1620,11 +1618,12 @@ it('recovers missing or invalid chunks without publishing partial XML', function
     $cache = sitemapCacheStore();
     $pointer = $cache->get(SitemapSnapshotCache::CACHE_KEY);
     $key = 'sitemap:publication:'.$pointer;
+    $chunkKey = 'sitemap:file:'.$cache->get($key)['files']['sitemap.xml']['hash'].':0';
 
     if ($damage === 'missing') {
-        $cache->forget($key.':sitemap.xml:0');
+        $cache->forget($chunkKey);
     } elseif ($damage === 'corrupt') {
-        $cache->forever($key.':sitemap.xml:0', '<partial/>');
+        $cache->forever($chunkKey, '<partial/>');
     } else {
         $manifest = $cache->get($key);
         unset($manifest['files']['sitemap.xml']['chunks']);
@@ -1636,7 +1635,7 @@ it('recovers missing or invalid chunks without publishing partial XML', function
     Queue::assertNotPushed(GenerateSitemap::class);
 })->with(['missing', 'corrupt', 'malformed manifest']);
 
-it('cleans up partial cache staging while retaining durable candidates for retry', function (): void {
+it('cleans up partial cache staging and restores the committed build without rendering again', function (): void {
     Queue::fake([GenerateSitemap::class]);
     $renders = 0;
     $url = 'https://example.test/previous';
@@ -1650,12 +1649,11 @@ it('cleans up partial cache staging while retaining durable candidates for retry
     Bus::dispatchNow(new GenerateSitemap);
     $cache = sitemapCacheStore();
     $previous = $cache->get(SitemapSnapshotCache::CACHE_KEY);
-    $oldEntryId = DB::table('sitemap_entry_results')->value('data_id');
     $url = 'https://example.test/recorded/'.str_repeat('x', 700_000);
     SitemapChanges::record([$entry->modificationPage()]);
     $written = [];
     Event::listen(WritingKey::class, static function (WritingKey $event) use (&$written): void {
-        if ($event->storeName === 'sitemap' && str_contains($event->key, ':sitemap.xml:')) {
+        if ($event->storeName === 'sitemap' && str_starts_with($event->key, 'sitemap:file:')) {
             $written[] = $event->key;
 
             if (count($written) === 2) {
@@ -1670,17 +1668,16 @@ it('cleans up partial cache staging while retaining durable candidates for retry
         Event::forget(WritingKey::class);
     }
 
+    // The build committed before staging, so readers keep the previous publication until a restore.
     expect($cache->get(SitemapSnapshotCache::CACHE_KEY))->toBe($previous)
         ->and($cache->get($written[0]))->toBeNull()
-        ->and(DB::table('sitemap_snapshots')->value('revision'))->toBe(1)
-        ->and(DB::table('sitemap_entry_chunks')->where('data_id', $oldEntryId)->exists())->toBeTrue();
+        ->and(DB::table('sitemap_snapshots')->value('revision'))->toBe(2);
     $url = 'https://example.test/unrecorded';
     Bus::dispatchNow(new GenerateSitemap);
 
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/recorded/', false)->assertDontSee($url, false);
     expect($renders)->toBe(2)
-        ->and(DB::table('sitemap_entry_chunks')->where('data_id', $oldEntryId)->exists())->toBeFalse()
-        ->and(DB::table('sitemap_entry_result_candidates')->count())->toBe(0);
+        ->and(DB::table('sitemap_staged_scopes')->count())->toBe(0);
 });
 
 it('loads only the requested file from a split shared-cache publication', function (): void {
@@ -1691,6 +1688,8 @@ it('loads only the requested file from a split shared-cache publication', functi
     ]);
     SitemapTestModel::create(['published' => true]);
     Bus::dispatchNow(new GenerateSitemap);
+    $cache = sitemapCacheStore();
+    $manifest = $cache->get('sitemap:publication:'.$cache->get(SitemapSnapshotCache::CACHE_KEY));
     $reads = [];
     Event::listen([CacheHit::class, CacheMissed::class], static function (CacheHit|CacheMissed $event) use (&$reads): void {
         $reads[] = $event->key;
@@ -1701,9 +1700,8 @@ it('loads only the requested file from a split shared-cache publication', functi
     try {
         $this->get('/sitemap_1.xml')->assertOk()->assertSee('/blog/1', false);
         expect(DB::getQueryLog())->toBeEmpty();
-        $chunkReads = array_values(array_filter($reads, static fn (string $key): bool => str_contains($key, '.xml:')));
-        expect($chunkReads)->toHaveCount(1)
-            ->and($chunkReads[0])->toContain(':sitemap_1.xml:0');
+        $chunkReads = array_values(array_filter($reads, static fn (string $key): bool => str_starts_with($key, 'sitemap:file:')));
+        expect($chunkReads)->toBe(['sitemap:file:'.$manifest['files']['sitemap_1.xml']['hash'].':0']);
     } finally {
         DB::disableQueryLog();
         Event::forget(CacheHit::class);
@@ -1896,16 +1894,21 @@ it('retries a failed build with the changes it claimed and leaves a late change 
     Bus::dispatchNow(new GenerateSitemap);
     SitemapChanges::requestFullRebuild();
 
-    Event::listen(WritingKey::class, static function (WritingKey $event): void {
-        // Fail while staging, after the entry results were saved but before the build commits.
-        if ($event->storeName === 'sitemap' && str_starts_with($event->key, 'sitemap:publication:')) {
-            throw new RuntimeException('Sitemap cache is unavailable.');
+    // Fail within the commit, after the rendered URLs were staged.
+    $failCommit = true;
+    View::composer('laravel-sitemap::urlset', static function () use (&$failCommit): void {
+        if ($failCommit) {
+            throw new RuntimeException('Sitemap commit failed.');
         }
     });
-    expect(fn () => Bus::dispatchNow(new GenerateSitemap))
-        ->toThrow(RuntimeException::class, 'Sitemap cache is unavailable.');
-    Event::forget(WritingKey::class);
-    expect(DB::table('sitemap_entry_result_candidates')->exists())->toBeTrue();
+
+    try {
+        expect(fn () => Bus::dispatchNow(new GenerateSitemap))
+            ->toThrow(RuntimeException::class, 'Sitemap commit failed.');
+    } finally {
+        $failCommit = false;
+    }
+    expect(DB::table('sitemap_staged_scopes')->exists())->toBeTrue();
 
     // A slower transaction commits a lower ID after the failed build claimed its changes.
     $url = 'https://example.test/current';
@@ -1953,7 +1956,7 @@ it('renders several outdated entries in parallel jobs and publishes once all are
         ->assertSee('https://example.test/entry', false)->assertSee('https://example.test/test', false);
     expect($renders)->toBe(1)
         ->and(app(SitemapSnapshotStore::class)->publishedRevision())->toBe(1)
-        ->and(DB::table('sitemap_entry_result_candidates')->exists())->toBeFalse();
+        ->and(DB::table('sitemap_staged_scopes')->exists())->toBeFalse();
 });
 
 it('discards a parallel render that a publication overtook', function (): void {
@@ -1965,8 +1968,8 @@ it('discards a parallel render that a publication overtook', function (): void {
     app(SitemapGenerator::class)->generate();
     Bus::dispatchNow($stale);
 
-    expect(DB::table('sitemap_entry_result_candidates')->exists())->toBeFalse()
-        ->and(DB::table('sitemap_entry_chunks')->whereNotIn('data_id', DB::table('sitemap_entry_results')->select('data_id'))->exists())->toBeFalse();
+    expect(DB::table('sitemap_staged_scopes')->exists())->toBeFalse()
+        ->and(DB::table('sitemap_staged_urls')->exists())->toBeFalse();
 });
 
 it('tells clients to revalidate while a recorded change is not yet published', function (): void {

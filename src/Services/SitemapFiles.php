@@ -21,13 +21,13 @@ final class SitemapFiles implements ArrayAccess, Countable, IteratorAggregate
     /** @var array<string, TemporarySitemapStream> */
     private array $files = [];
 
-    /** @var array<string, string> Hashes of publication files that were not loaded. */
+    /** @var array<string, array{hash: string, size: int}> Publication files that were not loaded. */
     private array $expected = [];
 
-    /** @param array<string, string> $hashes */
-    public function expect(array $hashes): void
+    /** Name a file of the publication without loading it. */
+    public function expect(string $name, string $hash, int $size): void
     {
-        $this->expected = $hashes;
+        $this->expected[$name] = ['hash' => $hash, 'size' => $size];
     }
 
     /** @param array<string, string> $files */
@@ -47,6 +47,7 @@ final class SitemapFiles implements ArrayAccess, Countable, IteratorAggregate
     public function add(string $name, TemporarySitemapStream $file): void
     {
         $file->seal();
+        unset($this->expected[$name]);
         $this->files[$name] = $file;
     }
 
@@ -64,13 +65,21 @@ final class SitemapFiles implements ArrayAccess, Countable, IteratorAggregate
     /** @return array<string, string> */
     public function hashes(): array
     {
-        $hashes = $this->expected;
+        return array_map(static fn (array $file): string => $file['hash'], $this->described());
+    }
+
+    /** @return array<string, array{hash: string, size: int}> Every file of the publication, loaded or not. */
+    public function described(): array
+    {
+        $files = $this->expected;
 
         foreach ($this->files as $name => $file) {
-            $hashes[$name] = $file->hash();
+            $files[$name] = ['hash' => $file->hash(), 'size' => $file->size()];
         }
 
-        return $hashes;
+        ksort($files);
+
+        return $files;
     }
 
     /** @return iterable<string, TemporarySitemapStream> */

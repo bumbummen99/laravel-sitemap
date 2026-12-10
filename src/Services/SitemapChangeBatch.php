@@ -16,7 +16,11 @@ final readonly class SitemapChangeBatch
 
     private const string NONE = 'none';
 
-    /** @param array<string, array{count: int, changed_at: string}> $pages */
+    /**
+     * @param  array<string, array{count: int, changed_at: string}>  $pages
+     * @param  array<string, array<string, list<string>>|null>  $items  Changed model keys by page and
+     *                                                                  model class, or null when the page changed as a whole.
+     */
     private function __construct(
         private string $batch,
         private int $firstId,
@@ -24,17 +28,54 @@ final readonly class SitemapChangeBatch
         private int $changes,
         public bool $full,
         public array $pages,
+        private array $items,
     ) {}
 
     public static function none(): self
     {
-        return new self(self::NONE, 0, 0, 0, false, []);
+        return new self(self::NONE, 0, 0, 0, false, [], []);
     }
 
-    /** @param array<string, array{count: int, changed_at: string}> $pages */
-    public static function claimed(string $batch, int $firstId, int $lastId, int $changes, bool $full, array $pages): self
+    /**
+     * @param  array<string, array{count: int, changed_at: string}>  $pages
+     * @param  array<string, array<string, list<string>>|null>  $items
+     */
+    public static function claimed(string $batch, int $firstId, int $lastId, int $changes, bool $full, array $pages, array $items): self
     {
-        return new self($batch, $firstId, $lastId, $changes, $full, $pages);
+        return new self($batch, $firstId, $lastId, $changes, $full, $pages, $items);
+    }
+
+    public function changes(string $page): bool
+    {
+        return isset($this->pages[$page]);
+    }
+
+    /**
+     * The changed keys of the page when every change of it concerns an instance of the model,
+     * or null when only re-rendering the whole page reflects them.
+     *
+     * @param  class-string  $model
+     * @return list<string>|null
+     */
+    public function changedKeys(string $page, string $model): ?array
+    {
+        $items = $this->items[$page] ?? null;
+
+        if ($items === null) {
+            return null;
+        }
+
+        $keys = [];
+
+        foreach ($items as $changedModel => $modelKeys) {
+            if (! is_a($changedModel, $model, true)) {
+                return null;
+            }
+
+            array_push($keys, ...$modelKeys);
+        }
+
+        return array_values(array_unique($keys));
     }
 
     /** Whether this batch took as many changes as one build may, so more are probably waiting. */

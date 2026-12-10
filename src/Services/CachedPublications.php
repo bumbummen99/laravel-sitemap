@@ -11,13 +11,16 @@ use RuntimeException;
 use Throwable;
 
 /**
- * @internal Immutable sitemap payloads in the shared cache: a manifest plus chunked files per publication.
+ * @internal Immutable sitemap payloads in the shared cache: a manifest per publication naming
+ * chunked files stored by content hash, so a publication uploads only the files that changed.
  * A registry remembers staged publications, because cache keys cannot be listed: it lets cleanup
  * remove superseded payloads at once and payloads of killed processes after a grace period.
  */
 class CachedPublications
 {
     private const string KEY_PREFIX = 'sitemap:publication:';
+
+    private const string FILE_KEY_PREFIX = 'sitemap:file:';
 
     private const string REGISTRY_KEY = 'sitemap:publications';
 
@@ -30,7 +33,10 @@ class CachedPublications
 
     public function __construct(private readonly SitemapCacheStore $store) {}
 
-    /** Store the files of a snapshot revision under a new publication ID that no pointer references yet. */
+    /**
+     * Store the files of a snapshot revision under a new publication ID that no pointer references
+     * yet. Files that are only expected must be in the cache already, as part of a publication.
+     */
     public function stage(int $revision, SitemapFiles $sitemaps): PublicationId
     {
         $publicationId = PublicationId::forRevision($revision);
@@ -50,7 +56,11 @@ class CachedPublications
                 $index = 0;
 
                 foreach ($file->chunks() as $data) {
-                    if (! $cache->forever($this->chunkKey($publicationId, $name, $index++), $data)) {
+                    $key = $this->chunkKey($file->hash(), $index++);
+
+                    // Files are content addressed, and some stores (MySQL upserts) report rewriting
+                    // identical data as a failure.
+                    if (! $cache->forever($key, $data) && $cache->get($key) !== $data) {
                         throw new RuntimeException('Failed to stage a sitemap file chunk.');
                     }
                 }
@@ -81,17 +91,18 @@ class CachedPublications
         }
 
         $publication = new SitemapFiles;
-        $publication->expect($manifest->hashes());
 
         foreach ($manifest->files as $name => $metadata) {
             if ($filename !== null && $name !== $filename) {
+                $publication->expect($name, $metadata['hash'], $metadata['size']);
+
                 continue;
             }
 
             $stream = new TemporarySitemapStream;
 
             for ($index = 0; $index < $metadata['chunks']; $index++) {
-                $data = $cache->get($this->chunkKey($publicationId, $name, $index));
+                $data = $cache->get($this->chunkKey($metadata['hash'], $index));
 
                 if (! is_string($data)) {
                     Log::warning('A sitemap file has a missing cache chunk.');
@@ -124,9 +135,9 @@ class CachedPublications
             return false;
         }
 
-        foreach ($manifest->files as $name => $metadata) {
+        foreach ($manifest->files as $metadata) {
             for ($index = 0; $index < $metadata['chunks']; $index++) {
-                $chunkKey = $this->chunkKey($publicationId, $name, $index);
+                $chunkKey = $this->chunkKey($metadata['hash'], $index);
                 $exists = $store instanceof RedisStore
                     ? (bool) $store->connection()->command('exists', [$store->getPrefix().$chunkKey])
                     : is_string($store->get($chunkKey));
@@ -143,12 +154,7 @@ class CachedPublications
     /** Remove the payload; the caller ensures no pointer references it. */
     public function discard(PublicationId $publicationId): void
     {
-        $this->forgetPayload($publicationId);
-        $this->updateRegistry(static function (array $registry) use ($publicationId): array {
-            unset($registry[$publicationId->value]);
-
-            return $registry;
-        });
+        $this->forget([$publicationId->value => $publicationId]);
     }
 
     /**
@@ -163,33 +169,60 @@ class CachedPublications
         foreach ($this->registry() as $value => $stagedAt) {
             $publicationId = new PublicationId($value);
 
-            if ($publicationId->equals($active)) {
+            if (! $publicationId->equals($active) && ($publicationId->revision < ($currentRevision ?? 0) || $stagedAt < $cutoff)) {
+                $removed[$value] = $publicationId;
+            }
+        }
+
+        $this->forget($removed);
+    }
+
+    /**
+     * Remove the publications with the files that neither the active nor another staged publication names.
+     *
+     * @param  array<string, PublicationId>  $removed
+     */
+    private function forget(array $removed): void
+    {
+        if ($removed === []) {
+            return;
+        }
+
+        $cache = $this->store->repository();
+        $active = $cache->getStore()->get(SitemapSnapshotCache::CACHE_KEY);
+        $publications = [...array_keys($this->registry()), ...array_keys($removed), ...(is_string($active) ? [$active] : [])];
+        $removedFiles = [];
+        $keptFiles = [];
+
+        foreach (array_unique($publications) as $value) {
+            $publicationId = PublicationId::parse($value);
+
+            if ($publicationId === null) {
                 continue;
             }
 
-            if ($publicationId->revision < ($currentRevision ?? 0) || $stagedAt < $cutoff) {
-                $this->forgetPayload($publicationId);
-                $removed[$value] = true;
+            $manifest = PublicationManifest::parse($cache->getStore()->get($this->manifestKey($publicationId)));
+
+            foreach ($manifest === null ? [] : $manifest->files as $metadata) {
+                if (isset($removed[$value])) {
+                    $removedFiles[$metadata['hash']] = $metadata['chunks'];
+                } else {
+                    $keptFiles[$metadata['hash']] = true;
+                }
             }
         }
 
-        if ($removed !== []) {
-            $this->updateRegistry(static fn (array $registry): array => array_diff_key($registry, $removed));
-        }
-    }
-
-    private function forgetPayload(PublicationId $publicationId): void
-    {
-        $cache = $this->store->repository();
-        $manifest = PublicationManifest::parse($cache->getStore()->get($this->manifestKey($publicationId)));
-
-        foreach ($manifest === null ? [] : $manifest->files as $name => $metadata) {
-            for ($index = 0; $index < $metadata['chunks']; $index++) {
-                $cache->forget($this->chunkKey($publicationId, $name, $index));
+        foreach (array_diff_key($removedFiles, $keptFiles) as $hash => $chunks) {
+            for ($index = 0; $index < $chunks; $index++) {
+                $cache->forget($this->chunkKey((string) $hash, $index));
             }
         }
 
-        $cache->forget($this->manifestKey($publicationId));
+        foreach ($removed as $publicationId) {
+            $cache->forget($this->manifestKey($publicationId));
+        }
+
+        $this->updateRegistry(static fn (array $registry): array => array_diff_key($registry, $removed));
     }
 
     /** @param Closure(array<string, int>): array<string, int> $mutate */
@@ -230,8 +263,8 @@ class CachedPublications
         return self::KEY_PREFIX.$publicationId;
     }
 
-    private function chunkKey(PublicationId $publicationId, string $filename, int $index): string
+    private function chunkKey(string $hash, int $index): string
     {
-        return self::KEY_PREFIX.$publicationId.':'.$filename.':'.$index;
+        return self::FILE_KEY_PREFIX.$hash.':'.$index;
     }
 }

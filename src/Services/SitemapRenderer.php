@@ -4,169 +4,131 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Services;
 
-use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
 use LogicException;
 use RuntimeException;
+use SkyRaptor\LaravelSitemap\Contracts\KeyedSitemapEntry;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 
+/**
+ * @phpstan-type RenderedUrl array{item_key: string, url_hash: string, xml: string, xml_hash: string, bytes: int}
+ */
 class SitemapRenderer
 {
-    public function renderEntry(SitemapEntry $entry): RenderedEntry
+    private const string FRAGMENT_MARKER = '<!-- sitemap URL fragments -->';
+
+    /**
+     * Render the entry's URL fragments, or only those of the scope's models, each once per model.
+     *
+     * @return iterable<RenderedUrl>
+     */
+    public function renderUrls(SitemapEntry $entry, RenderScope $scope): iterable
     {
-        $lastModified = $entry->getLastModificationDate();
-        $lastModifiedAt = $lastModified === null ? null : CarbonImmutable::instance($lastModified)->startOfSecond();
+        $items = $entry instanceof KeyedSitemapEntry ? $entry->urlsByItem($scope->keys) : ['' => $entry->urls()];
 
-        return RenderedEntry::fromFragments($lastModifiedAt, $this->renderFragments($entry));
-    }
+        foreach ($items as $key => $urls) {
+            $itemKey = self::itemKey((string) $key);
+            $seenUrls = [];
 
-    /** @return iterable<string, string> */
-    private function renderFragments(SitemapEntry $entry): iterable
-    {
-        $seenUrls = [];
+            foreach ($urls as $tag) {
+                $urlHash = hash('xxh128', $tag->url);
 
-        foreach ($entry->urls() as $tag) {
-            $url = $tag->url;
+                if (isset($seenUrls[$urlHash])) {
+                    continue;
+                }
 
-            if (isset($seenUrls[$url])) {
-                continue;
+                $seenUrls[$urlHash] = true;
+                $xml = trim($this->renderView('sitemap::'.$tag->getType(), ['tag' => $tag]));
+
+                if (! str_starts_with($xml, '<url>') || ! str_ends_with($xml, '</url>')) {
+                    throw new RuntimeException('Expected a sitemap URL fragment for '.$entry::class.'.');
+                }
+
+                $xml = '    '.$xml."\n";
+
+                yield ['item_key' => $itemKey, 'url_hash' => $urlHash, 'xml' => $xml, 'xml_hash' => hash('xxh128', $xml), 'bytes' => strlen($xml)];
             }
-
-            $seenUrls[$url] = true;
-            $xml = trim($this->renderView('sitemap::'.$tag->getType(), ['tag' => $tag]));
-
-            if (! str_starts_with($xml, '<url>') || ! str_ends_with($xml, '</url>')) {
-                throw new RuntimeException('Expected a sitemap URL fragment for '.$entry::class.'.');
-            }
-
-            yield $url => '    '.$xml."\n";
         }
     }
 
-    /**
-     * Assemble XML files in entry order, keeping the first occurrence of each URL.
-     *
-     * @param  list<RenderedEntry>  $entries
-     */
-    public function assemble(array $entries, SitemapRenderOptions $options): SitemapFiles
+    /** Keys too long to store are hashed; changes to such models re-render their entry as a whole. */
+    private static function itemKey(string $key): string
     {
-        $maxTagsPerSitemap = $options->maxTagsPerSitemap;
-        $maxBytesPerSitemap = $options->maxBytesPerSitemap;
-        $stylesheetUrl = $options->stylesheetUrl;
-        $marker = '<!-- sitemap URL fragments -->';
-        $wrapper = $this->addStylesheet(
-            $this->renderView('laravel-sitemap::urlset', ['fragments' => [$marker]]),
-            $stylesheetUrl,
+        return strlen($key) <= SitemapChanges::MAX_KEY_LENGTH ? $key : 'xxh128:'.hash('xxh128', $key);
+    }
+
+    /** The bytes of the URL set around the fragments of a child sitemap. */
+    public function urlSetBytes(SitemapRenderOptions $options): int
+    {
+        [$header, $footer] = $this->urlSet($options);
+
+        return strlen($header) + strlen($footer);
+    }
+
+    /** @param iterable<string> $fragments */
+    public function assembleUrlSet(iterable $fragments, SitemapRenderOptions $options): TemporarySitemapStream
+    {
+        [$header, $footer] = $this->urlSet($options);
+        $sitemap = new TemporarySitemapStream;
+        $sitemap->append($header);
+
+        foreach ($fragments as $fragment) {
+            $sitemap->append($fragment);
+        }
+
+        $sitemap->append($footer);
+        $sitemap->seal();
+
+        return $sitemap;
+    }
+
+    /** @param array<int, CarbonInterface> $sitemaps The modification time of each child sitemap, by number. */
+    public function assembleIndex(array $sitemaps, SitemapRenderOptions $options): TemporarySitemapStream
+    {
+        if (count($sitemaps) > SitemapRenderOptions::MAX_SITEMAP_ITEMS) {
+            throw new LogicException('A sitemap index cannot contain more than 50000 child sitemaps.');
+        }
+
+        $entries = [];
+
+        foreach ($sitemaps as $number => $modifiedAt) {
+            $entries[] = ['url' => $options->chunkUrl($number), 'lastModified' => $modifiedAt];
+        }
+
+        $index = $this->addStylesheet(
+            $this->renderView('laravel-sitemap::sitemapindex', ['sitemaps' => $entries]),
+            $options->stylesheetUrl,
         );
-        $parts = explode($marker, $wrapper);
+
+        if (strlen($index) > $options->maxBytesPerSitemap) {
+            throw new LogicException('The sitemap index exceeds the configured byte limit.');
+        }
+
+        $stream = new TemporarySitemapStream;
+        $stream->append($index);
+        $stream->seal();
+
+        return $stream;
+    }
+
+    /** @return array{string, string} The header and footer around the URL fragments. */
+    private function urlSet(SitemapRenderOptions $options): array
+    {
+        $wrapper = $this->addStylesheet(
+            $this->renderView('laravel-sitemap::urlset', ['fragments' => [self::FRAGMENT_MARKER]]),
+            $options->stylesheetUrl,
+        );
+        $parts = explode(self::FRAGMENT_MARKER, $wrapper);
 
         if (count($parts) !== 2) {
             throw new RuntimeException('The sitemap URL set must render its fragments exactly once.');
         }
 
-        [$header, $footer] = $parts;
-        $wrapperBytes = strlen($header) + strlen($footer);
-
-        if ($wrapperBytes > $maxBytesPerSitemap) {
+        if (strlen($wrapper) - strlen(self::FRAGMENT_MARKER) > $options->maxBytesPerSitemap) {
             throw new LogicException('The sitemap XML wrapper exceeds the configured byte limit.');
         }
 
-        $sitemaps = new SitemapFiles;
-        $chunkDates = [];
-        $chunk = new TemporarySitemapStream;
-        $chunk->append($header);
-        $chunkTags = 0;
-        $chunkBytes = $wrapperBytes;
-        $chunkDate = null;
-        $seenUrls = [];
-        $unrepresentedEntryModifiedAt = null;
-
-        foreach ($entries as $entry) {
-            $entryHasUniqueUrl = false;
-
-            foreach ($entry->fragments() as $url => $fragment) {
-                if (isset($seenUrls[$url])) {
-                    continue;
-                }
-
-                $seenUrls[$url] = true;
-                $entryHasUniqueUrl = true;
-                $bytes = strlen($fragment);
-
-                if ($wrapperBytes + $bytes > $maxBytesPerSitemap) {
-                    throw new LogicException('A sitemap URL fragment exceeds the configured byte limit.');
-                }
-
-                if ($chunkTags >= $maxTagsPerSitemap || $chunkBytes + $bytes > $maxBytesPerSitemap) {
-                    $index = count($chunkDates);
-
-                    if ($index >= SitemapRenderOptions::MAX_SITEMAP_ITEMS - 1) {
-                        throw new LogicException('A sitemap index cannot contain more than 50000 child sitemaps.');
-                    }
-
-                    $chunk->append($footer);
-                    $sitemaps->add("sitemap_{$index}.xml", $chunk);
-                    $chunkDates[] = $chunkDate;
-                    $chunk = new TemporarySitemapStream;
-                    $chunk->append($header);
-                    $chunkTags = 0;
-                    $chunkBytes = $wrapperBytes;
-                    $chunkDate = null;
-                }
-
-                $chunk->append($fragment);
-                $chunkTags++;
-                $chunkBytes += $bytes;
-                $chunkDate = self::latest($chunkDate, $entry->lastModifiedAt);
-            }
-
-            if (! $entryHasUniqueUrl) {
-                $unrepresentedEntryModifiedAt = self::latest($unrepresentedEntryModifiedAt, $entry->lastModifiedAt);
-            }
-        }
-
-        unset($seenUrls);
-        $chunk->append($footer);
-
-        if ($chunkDates === []) {
-            $sitemaps->add('sitemap.xml', $chunk);
-
-            return $sitemaps;
-        }
-
-        $sitemaps->add('sitemap_'.count($chunkDates).'.xml', $chunk);
-        $chunkDates[] = $chunkDate;
-        $indexEntries = [];
-
-        foreach ($chunkDates as $index => $date) {
-            $indexEntries[] = [
-                'url' => $options->chunkUrl($index),
-                'lastModified' => self::latest($unrepresentedEntryModifiedAt, $date),
-            ];
-        }
-
-        $index = $this->addStylesheet(
-            $this->renderView('laravel-sitemap::sitemapindex', ['sitemaps' => $indexEntries]),
-            $stylesheetUrl,
-        );
-
-        if (strlen($index) > $maxBytesPerSitemap) {
-            throw new LogicException('The sitemap index exceeds the configured byte limit.');
-        }
-
-        $indexStream = new TemporarySitemapStream;
-        $indexStream->append($index);
-        $sitemaps->add('sitemap.xml', $indexStream);
-
-        return $sitemaps;
-    }
-
-    private static function latest(?CarbonImmutable $first, ?CarbonImmutable $second): ?CarbonImmutable
-    {
-        if ($first === null || $second === null) {
-            return $first ?? $second;
-        }
-
-        return $first->max($second);
+        return [$parts[0], $parts[1]];
     }
 
     /** @param array<string, mixed> $data */

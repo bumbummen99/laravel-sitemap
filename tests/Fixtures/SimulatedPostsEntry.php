@@ -12,9 +12,9 @@ class SimulatedPostsEntry extends SitemapPostsEntry
     /** @param Closure(): void $duringBuild */
     public function __construct(private readonly Closure $duringBuild) {}
 
-    public function urls(): iterable
+    public function urlsByItem(?array $keys = null): iterable
     {
-        yield from parent::urls();
+        yield from parent::urlsByItem($keys);
 
         ($this->duringBuild)();
     }

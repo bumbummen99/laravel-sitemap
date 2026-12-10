@@ -8,11 +8,14 @@ use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use LogicException;
+use SkyRaptor\LaravelSitemap\Contracts\KeyedSitemapEntry;
 use Spatie\Sitemap\Contracts\Sitemapable;
 use Spatie\Sitemap\Tags\Url;
 
-abstract class EloquentSitemapEntry extends SitemapEntrySource
+abstract class EloquentSitemapEntry extends SitemapEntrySource implements KeyedSitemapEntry
 {
+    private const int CHUNK_SIZE = 1000;
+
     /** @return Builder<covariant Model> */
     abstract protected function query(): Builder;
 
@@ -34,11 +37,49 @@ abstract class EloquentSitemapEntry extends SitemapEntrySource
         return in_array($query->getModel()::class, $this->trackedModels(), true) ? [$query] : [];
     }
 
-    /** @return iterable<Url> */
-    public function urls(): iterable
+    /** @return class-string<Model> */
+    public function itemModel(): string
     {
-        foreach ($this->query()->useWritePdo()->lazyById(1000) as $model) {
-            yield from $this->urlsForTag($this->getUrlForModel($model), $this->lastModificationDateFor($model), $model);
+        return $this->query()->getModel()::class;
+    }
+
+    /** @return iterable<Url> Final: builds render through urlsByItem(), so override that instead. */
+    final public function urls(): iterable
+    {
+        foreach ($this->urlsByItem() as $urls) {
+            yield from $urls;
+        }
+    }
+
+    /**
+     * @param  list<string>|null  $keys
+     * @return iterable<int|string, list<Url>>
+     */
+    public function urlsByItem(?array $keys = null): iterable
+    {
+        $models = $keys === null
+            ? $this->query()->useWritePdo()->lazyById(self::CHUNK_SIZE)
+            : $this->modelsWithKeys($keys);
+
+        foreach ($models as $model) {
+            $key = $model->getKey();
+
+            if (! is_int($key) && ! is_string($key)) {
+                throw new LogicException('Sitemap models must have an integer or string key.');
+            }
+
+            yield $key => iterator_to_array($this->urlsForTag($this->getUrlForModel($model), $this->lastModificationDateFor($model), $model), false);
+        }
+    }
+
+    /**
+     * @param  list<string>  $keys
+     * @return iterable<Model>
+     */
+    private function modelsWithKeys(array $keys): iterable
+    {
+        foreach (array_chunk($keys, self::CHUNK_SIZE) as $batch) {
+            yield from $this->query()->useWritePdo()->whereKey($batch)->get();
         }
     }
 

@@ -10,8 +10,8 @@ use Illuminate\Foundation\Queue\Queueable;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 
 /**
- * @internal Renders one outdated entry for a pending build, so several workers render a large
- * sitemap in parallel. The build assembles and publishes once every entry is staged.
+ * @internal Renders one entry as a whole for a pending build, so several workers render a large
+ * sitemap in parallel. The build lays out and publishes the URLs once every entry is staged.
  */
 class RenderSitemapEntry implements ShouldBeUnique, ShouldQueue
 {
@@ -29,18 +29,17 @@ class RenderSitemapEntry implements ShouldBeUnique, ShouldQueue
         public readonly string $entryKey,
         public readonly ?int $revision,
         public readonly string $capture,
-        public readonly int $fullVersion,
     ) {}
 
     /** A build that asks again while the entry renders queues nothing. */
     public function uniqueId(): string
     {
-        return "{$this->capture}:{$this->fullVersion}:{$this->entryKey}";
+        return "{$this->capture}:{$this->entryKey}";
     }
 
     public function handle(SitemapGenerator $generator): void
     {
-        $generator->stageEntry($this->entryKey, $this->revision, $this->capture, $this->fullVersion);
+        $generator->stageEntry($this->entryKey, $this->revision, $this->capture);
 
         GenerateSitemap::dispatch();
     }

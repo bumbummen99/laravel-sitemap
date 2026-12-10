@@ -33,7 +33,6 @@
         "spatie/laravel-settings": "^3.10.2"
     },
     "suggest": {
-        "ext-zlib": "Optional compression for persisted sitemap entry chunks",
         "spatie/laravel-settings": "^3.10.2 for the optional tracked settings integration"
     },
     "autoload": {

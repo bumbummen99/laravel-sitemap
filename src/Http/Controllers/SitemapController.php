@@ -115,9 +115,14 @@ class SitemapController
 
         $files = $this->generator->tryGenerate();
 
-        return $files !== null
-            ? PublishedFile::from($files, $filename)
-            : $this->reader->published($filename)?->withUpdatePending(true);
+        if ($files === null) {
+            return $this->reader->published($filename)?->withUpdatePending(true);
+        }
+
+        // A build loads only the files it changed; the others are read from the publication.
+        return $files->stream($filename) === null && in_array($filename, $files->names(), true)
+            ? $this->reader->published($filename)
+            : PublishedFile::from($files, $filename);
     }
 
     /** @return array{pending: bool, revision: int|null}|null */

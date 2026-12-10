@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Services;
 
-/** @internal Describes the files of a cached publication, so readers can verify every chunk. */
+/** @internal Names the content-addressed files of a cached publication, so readers can verify every chunk. */
 final readonly class PublicationManifest
 {
-    private const int FORMAT = 3;
+    private const int FORMAT = 4;
 
     private const string FILENAME_PATTERN = '/\Asitemap(_\d+)?\.xml\z/';
 
@@ -20,8 +20,8 @@ final readonly class PublicationManifest
     {
         $files = [];
 
-        foreach ($sitemaps->streams() as $name => $file) {
-            $files[$name] = ['chunks' => self::chunksFor($file->size()), 'size' => $file->size(), 'hash' => $file->hash()];
+        foreach ($sitemaps->described() as $name => $file) {
+            $files[$name] = ['chunks' => self::chunksFor($file['size']), 'size' => $file['size'], 'hash' => $file['hash']];
         }
 
         return new self($files);
@@ -57,12 +57,6 @@ final readonly class PublicationManifest
     public function toCache(): array
     {
         return ['format' => self::FORMAT, 'files' => $this->files];
-    }
-
-    /** @return array<string, string> */
-    public function hashes(): array
-    {
-        return array_map(static fn (array $metadata): string => $metadata['hash'], $this->files);
     }
 
     private static function chunksFor(int $size): int

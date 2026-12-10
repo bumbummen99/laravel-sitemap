@@ -20,14 +20,25 @@ class SitemapChange extends Model
 
     public $timestamps = false;
 
-    /** @param list<string> $pages */
-    public static function record(string $connection, array $pages, bool $full): void
+    /**
+     * @param  list<string>  $pages
+     * @param  class-string<Model>|null  $model  The changed model, so builds re-render only its URLs.
+     * @param  list<string>  $keys  The changed model's keys.
+     */
+    public static function record(string $connection, array $pages, bool $full, ?string $model = null, array $keys = []): void
     {
         $changedAt = Carbon::now()->toDateTimeString();
-        $rows = array_map(
-            static fn (?string $page): array => ['page' => $page, 'full' => $full, 'changed_at' => $changedAt],
-            $pages === [] ? [null] : array_values(array_unique($pages)),
+        $items = $model === null || $keys === [] ? [[null, null]] : array_map(
+            static fn (string $key): array => [$model, $key],
+            array_values(array_unique($keys)),
         );
+        $rows = [];
+
+        foreach ($pages === [] ? [null] : array_values(array_unique($pages)) as $page) {
+            foreach ($items as [$itemModel, $key]) {
+                $rows[] = ['page' => $page, 'model' => $itemModel, 'model_key' => $key, 'full' => $full, 'changed_at' => $changedAt];
+            }
+        }
 
         self::on($connection)->insert($rows);
     }
@@ -131,6 +142,32 @@ class SitemapChange extends Model
             }
         }
 
-        return SitemapChangeBatch::claimed($batch, $firstId, $lastId, $changes, $isFull, $pages);
+        return SitemapChangeBatch::claimed($batch, $firstId, $lastId, $changes, $isFull, $pages, self::changedItems($batch, $firstId, $lastId));
+    }
+
+    /**
+     * The distinct models changed per page, bounded by the batch size. A page change without a
+     * model, such as a settings change, maps to null.
+     *
+     * @return array<string, array<string, list<string>>|null>
+     */
+    private static function changedItems(string $batch, int $firstId, int $lastId): array
+    {
+        $rows = self::query()->toBase()->useWritePdo()
+            ->whereBetween('id', [$firstId, $lastId])->where('batch', $batch)->whereNotNull('page')
+            ->distinct()->get(['page', 'model', 'model_key']);
+        $items = [];
+
+        foreach ($rows as $row) {
+            $page = (string) $row->page;
+
+            if ($row->model === null || $row->model_key === null) {
+                $items[$page] = null;
+            } elseif (! array_key_exists($page, $items) || $items[$page] !== null) {
+                $items[$page][(string) $row->model][] = (string) $row->model_key;
+            }
+        }
+
+        return $items;
     }
 }
