@@ -133,12 +133,13 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
         $this->assertTrue(@$document->loadXML($xml), 'A server returned malformed XML'.$where());
         $xpath = new DOMXPath($document);
         $xpath->registerNamespace('s', 'http://www.sitemaps.org/schemas/sitemap/0.9');
+        $nodes = $xpath->query($element) ?: [];
         $locations = [];
-        foreach ($xpath->query($element) ?: [] as $node) {
+        foreach ($nodes as $node) {
             $location = trim($xpath->evaluate('string(s:loc)', $node));
-            $this->assertArrayNotHasKey($location, $locations, 'A sitemap listed a URL twice'.$where());
             $locations[$location] = trim($xpath->evaluate('string(s:lastmod)', $node));
         }
+        $this->assertCount(count($nodes), $locations, 'A sitemap listed a URL twice'.$where());
 
         return $locations;
     };
@@ -146,7 +147,8 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
     $highestRevision = null;
     $contentByRevision = [];
     $newestLastModified = [];
-    $crawl = function (int $server) use (&$servers, &$highestRevision, &$contentByRevision, &$newestLastModified, $locations, $where): ?array {
+    $timestamps = ['' => 0];
+    $crawl = function (int $server) use (&$servers, &$highestRevision, &$contentByRevision, &$newestLastModified, &$timestamps, $locations, $where): ?array {
         config(['laravel-sitemap.local_copy.path' => $servers[$server]]);
         $revisionBefore = app(SitemapSnapshotCache::class)->activePublicationId()?->revision;
         $response = $this->get('/sitemap.xml');
@@ -164,18 +166,23 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
 
         foreach (array_keys($children) as $child) {
             $content = (string) $this->get((string) parse_url($child, PHP_URL_PATH))->assertOk()->getContent();
-            foreach ($locations($content, '/s:urlset/s:url') as $url => $lastModified) {
-                $this->assertArrayNotHasKey($url, $entries, 'Two child sitemaps listed the same URL'.$where());
-                $entries[$url] = $lastModified;
-            }
+            $childEntries = $locations($content, '/s:urlset/s:url');
+            $this->assertSame([], array_intersect_key($entries, $childEntries), 'Two child sitemaps listed the same URL'.$where());
+            $entries += $childEntries;
         }
 
+        $regressions = [];
         foreach ($entries as $url => $lastModified) {
             // Posts are only ever touched forward, so an older lastmod means older content was published.
-            $timestamp = $lastModified === '' ? 0 : Carbon::parse($lastModified)->getTimestamp();
-            $this->assertGreaterThanOrEqual($newestLastModified[$url] ?? 0, $timestamp, "A server published an older version of {$url}".$where());
+            $timestamp = $timestamps[$lastModified] ??= Carbon::parse($lastModified)->getTimestamp();
+            $previous = $newestLastModified[$url] ?? 0;
+
+            if ($timestamp < $previous) {
+                $regressions[$url] = ['previous' => $previous, 'served' => $timestamp];
+            }
             $newestLastModified[$url] = $timestamp;
         }
+        $this->assertSame([], $regressions, 'A server published older URL versions'.$where());
 
         $urls = array_keys($entries);
         sort($urls);
