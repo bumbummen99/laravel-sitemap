@@ -17,7 +17,9 @@ use Random\Randomizer;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 use SkyRaptor\LaravelSitemap\Services\CachedPublications;
+use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Services\PublicationId;
+use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotStore;
@@ -27,16 +29,29 @@ use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
 
 /*
  * A busy afternoon on a large publishing platform, replayed deterministically in one process.
+ * SITEMAP_SIMULATION_USERS concurrent users (one million by default) drive traffic that ramps
+ * up to a peak and back, with viral spikes. Their writes are real database rows plus one
+ * recorded change each, as every web request records its own; a few per tick go through
+ * Eloquent change tracking. Reads within one tick on one frontend see the same local copy, so
+ * each frontend that receives traffic is crawled and verified once per tick, and a repeated
+ * read checks that assumption.
+ *
  * Frontend servers keep their own local copies, worker servers consume a real database queue
  * and a scheduler runs recovery. Other processes run after a build has read its data and
  * before it publishes, where production races happen: authors publish and crawlers read, a
  * second worker picks up a follow-up job, a stalled worker loses its lock and workers crash.
  * The cache fails over while a worker publishes during a frontend's restore, and containers
- * are replaced. Raise SITEMAP_SIMULATION_SCALE or vary SITEMAP_SIMULATION_SEED for
- * longer soak runs; a failure message names the seed and tick that reproduce it.
+ * are replaced. Time is simulated, so nothing waits. Raise SITEMAP_SIMULATION_SCALE or vary
+ * SITEMAP_SIMULATION_SEED for longer soak runs; a failure message names the seed and tick
+ * that reproduce it.
  */
 
 const SIMULATED_CRASH = 'Simulated worker crash.';
+
+// Per 30-second tick at peak: one in a thousand users changes content, one in fifty causes a sitemap read.
+const WRITES_PER_USER = 0.001;
+
+const READS_PER_USER = 0.02;
 
 beforeEach(function (): void {
     config([
@@ -44,7 +59,7 @@ beforeEach(function (): void {
         'cache.stores.sitemap' => ['driver' => 'array'],
         'laravel-sitemap.cache_store' => 'sitemap',
         'laravel-sitemap.debounce' => 10,
-        'laravel-sitemap.max_tags_per_sitemap' => 100,
+        'laravel-sitemap.max_tags_per_sitemap' => 200,
         'queue.default' => 'database',
         'queue.connections.database' => [
             'driver' => 'database',
@@ -84,6 +99,8 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
     $scale = max(1, (int) getenv('SITEMAP_SIMULATION_SCALE'));
     $seed = (int) (getenv('SITEMAP_SIMULATION_SEED') ?: 20261209);
     $random = new Randomizer(new Mt19937($seed));
+    $users = (int) (getenv('SITEMAP_SIMULATION_USERS') ?: 1_000_000);
+    expect($users)->toBeGreaterThanOrEqual(1_000_000, 'Fewer users never build up a change backlog worth compacting.');
     $ticks = 80 * $scale;
     $tickSeconds = 30;
     $tick = 0;
@@ -128,7 +145,7 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
     };
 
     /** @return array<string, string> Locations with their lastmod, if any. */
-    $locations = function (string $xml, string $element) use ($where): array {
+    $parse = function (string $xml, string $element) use ($where): array {
         $document = new DOMDocument;
         $this->assertTrue(@$document->loadXML($xml), 'A server returned malformed XML'.$where());
         $xpath = new DOMXPath($document);
@@ -142,6 +159,11 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
         $this->assertCount(count($nodes), $locations, 'A sitemap listed a URL twice'.$where());
 
         return $locations;
+    };
+    // Servers serve the same documents many times; each distinct one is parsed once.
+    $parsed = [];
+    $locations = static function (string $xml, string $element) use (&$parsed, $parse): array {
+        return $parsed[hash('xxh128', $element."\n".$xml)] ??= $parse($xml, $element);
     };
 
     $highestRevision = null;
@@ -209,8 +231,60 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
         $this->assertLessThanOrEqual(2, $waitingJobs(), 'Sitemap jobs piled up'.$where());
     };
 
-    $publish = function (int $writes) use ($random, $assertNoPileUp): void {
-        for ($write = 0; $write < $writes; $write++) {
+    $randomIds = static function (int $count) use ($random): array {
+        $maxId = (int) SitemapTestModel::query()->max('id');
+        $ids = [];
+        for ($id = 0; $id < $count; $id++) {
+            $ids[] = $random->getInt(1, $maxId);
+        }
+
+        return array_values(array_unique($ids));
+    };
+
+    // Writes from other web servers, applied set-based: each still records its own change.
+    $bulkWrite = static function (int $writes) use ($randomIds): void {
+        if ($writes === 0) {
+            return;
+        }
+
+        $now = now();
+        $pages = app(LaravelSitemap::class)->pagesForModel(new SitemapTestModel, 'updated');
+        $creates = intdiv($writes, 400);
+        $toggles = intdiv($writes, 50);
+        $deletes = intdiv($writes, 1000);
+        $posts = DB::table('sitemap_test_models');
+
+        DB::transaction(static function () use ($writes, $now, $pages, $creates, $toggles, $deletes, $posts, $randomIds): void {
+            if ($creates > 0) {
+                $posts->clone()->insert(array_fill(0, $creates, ['published' => true, 'created_at' => $now, 'updated_at' => $now]));
+            }
+
+            foreach (array_chunk($randomIds($writes - $creates - $toggles - $deletes), 500) as $ids) {
+                $posts->clone()->whereIn('id', $ids)->update(['updated_at' => $now]);
+            }
+
+            foreach (array_chunk($randomIds($toggles), 500) as $ids) {
+                $posts->clone()->whereIn('id', $ids)->update(['published' => DB::raw('NOT published'), 'updated_at' => $now]);
+            }
+
+            $posts->clone()->whereIn('id', $randomIds($deletes))->delete();
+
+            // Their dispatches collapse into the one unique build job.
+            SitemapChanges::record($pages);
+            $change = static fn (string $page): array => ['page' => $page, 'full' => false, 'weight' => 1, 'changed_at' => $now->toDateTimeString()];
+            $changes = array_merge(...array_fill(0, $writes - 1, array_map($change, $pages)));
+            foreach (array_chunk($changes, 500) as $rows) {
+                DB::table('sitemap_changes')->insert($rows);
+            }
+        });
+    };
+
+    $publish = function (int $writes) use ($random, $assertNoPileUp, $bulkWrite): void {
+        // A few writes per batch go through Eloquent change tracking; the rest land in bulk.
+        $tracked = min($writes, 3);
+        $bulkWrite($writes - $tracked);
+
+        for ($write = 0; $write < $tracked; $write++) {
             $roll = $random->getInt(1, 100);
 
             if ($roll <= 45) {
@@ -239,12 +313,17 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
         'crashes' => 0,
         'racing restores' => 0,
         'fresh checks' => 0,
+        'traffic spikes' => 0,
+        'compacted backlogs' => 0,
     ];
+    $served = ['reads' => 0, 'writes' => 0];
+    $tickWrites = 0;
     $inBuild = false;
     app()->instance(SimulatedPostsEntry::class, new SimulatedPostsEntry(function () use (
         &$inBuild,
         &$exercised,
         &$servers,
+        &$tickWrites,
         $random,
         $publish,
         $crawl,
@@ -268,7 +347,8 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
 
             if ($random->getInt(1, 100) <= 50) {
                 $exercised['mid-build writes']++;
-                $publish($random->getInt(1, 4));
+                // Users keep writing while the build runs.
+                $publish($random->getInt(1, max(1, intdiv($tickWrites, 4))));
             }
 
             if ($random->getInt(1, 100) <= 50) {
@@ -339,11 +419,26 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
     expect($crawl(0))->toBeNull();
 
     for ($tick = 1; $tick <= $ticks; $tick++) {
-        $publish($random->getInt(0, 12));
+        // Traffic ramps up to a mid-afternoon peak and back down, with an occasional viral spike.
+        $load = 0.4 + 0.6 * sin(M_PI * $tick / $ticks);
+
+        if ($random->getInt(1, 100) <= 5) {
+            $exercised['traffic spikes']++;
+            $load *= 4;
+        }
+
+        $tickWrites = (int) round($users * WRITES_PER_USER * $load);
+        $reads = (int) round($users * READS_PER_USER * $load);
+        $publish($tickWrites);
+        $served['writes'] += $tickWrites;
         $this->travel($tickSeconds)->seconds();
 
         if ($tick % 2 === 0) {
             $this->artisan('sitemap:recover')->assertSuccessful();
+
+            if (DB::table('sitemap_changes')->where('weight', '>', 1)->exists()) {
+                $exercised['compacted backlogs']++;
+            }
         }
 
         if ($tick % 40 === 20) {
@@ -367,16 +462,32 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
             $raceNextRestore = true;
         }
 
-        for ($request = 0; $request < 4; $request++) {
-            $crawl($random->getInt(0, count($servers) - 1));
+        // Every frontend that receives reads this tick is crawled once; its other reads see the same local copy.
+        $revisionBeforeReads = app(SitemapSnapshotStore::class)->publishedRevision();
+        $targets = array_keys($servers);
+        $random->shuffleArray($targets);
+        $served['reads'] += $reads;
+        $results = [];
+        foreach (array_slice($targets, 0, min($reads, count($targets))) as $server) {
+            $results[$server] = $crawl($server);
         }
 
-        if (! SitemapChange::hasPending() && DB::table('jobs')->count() === 0) {
+        // A worker can publish during a failover restore; otherwise reads on one frontend must agree.
+        $unpublished = app(SitemapSnapshotStore::class)->publishedRevision() === $revisionBeforeReads;
+
+        if ($unpublished && $results !== []) {
+            $server = array_rand($results);
+            $this->assertSame($results[$server], $crawl($server), "Frontend {$server} served two reads differently".$where());
+        }
+
+        $settled = $unpublished && ! SitemapChange::hasPending() && DB::table('jobs')->count() === 0;
+
+        if ($settled && count($results) === count($servers)) {
             $exercised['fresh checks']++;
             $expected = $expectedUrls();
 
-            foreach (array_keys($servers) as $server) {
-                $this->assertSame($expected, $crawl($server), "Frontend {$server} served a stale sitemap".$where());
+            foreach ($results as $server => $urls) {
+                $this->assertSame($expected, $urls, "Frontend {$server} served a stale sitemap".$where());
             }
         }
     }
@@ -394,6 +505,8 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
     }
 
     expect($exercised)->each->toBeGreaterThan(0)
+        ->and($served['writes'])->toBeGreaterThan($users * WRITES_PER_USER * $ticks * 0.4)
+        ->and($served['reads'])->toBeGreaterThan($users * READS_PER_USER * $ticks * 0.4)
         ->and(SitemapChange::hasPending())->toBeFalse()
         ->and(DB::table('jobs')->count())->toBe(0)
         ->and(DB::table('failed_jobs')->count())->toBe(0)

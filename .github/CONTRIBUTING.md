@@ -142,9 +142,12 @@ only at a throwaway database.
 ### Simulations
 
 `tests/Feature/HighTrafficSimulationTest.php` interleaves requests, builds and
-failures inside one process. A seed makes each run repeatable. Set
-`SITEMAP_SIMULATION_SEED` to replay a run and `SITEMAP_SIMULATION_SCALE` to make
-it longer.
+failures inside one process, using simulated time. Its traffic comes from one
+million concurrent users by default. Every write is applied and records its own
+change, while each frontend that receives reads is crawled once per tick.
+A seed makes each run repeatable. Set `SITEMAP_SIMULATION_SEED` to replay a run,
+`SITEMAP_SIMULATION_SCALE` to make it longer and `SITEMAP_SIMULATION_USERS`
+(at least 1,000,000) to raise the traffic.
 
 `tests/Feature/MultiProcessSimulationTest.php` runs a real fleet of separate
 processes against one MySQL and one cache server. The fleet has `php -S` frontends,
