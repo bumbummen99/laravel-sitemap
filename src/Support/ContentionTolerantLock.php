@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Support;
 
+use Illuminate\Cache\DatabaseLock;
 use Illuminate\Cache\Lock;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Throwable;
@@ -19,7 +20,7 @@ final class ContentionTolerantLock extends Lock
 
     private const int RELEASE_ATTEMPTS = 3;
 
-    public function __construct(private readonly Lock $lock)
+    public function __construct(private readonly DatabaseLock $lock)
     {
         parent::__construct($lock->name, $lock->seconds, $lock->owner());
     }

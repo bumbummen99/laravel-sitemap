@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Services;
 
-use Illuminate\Cache\Lock as CacheLock;
+use Illuminate\Cache\DatabaseLock;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\Repository;
@@ -34,6 +34,6 @@ class SitemapCacheStore
 
         $lock = $store->lock($key, self::LOCK_TTL_SECONDS);
 
-        return $lock instanceof CacheLock ? new ContentionTolerantLock($lock) : $lock;
+        return $lock instanceof DatabaseLock ? new ContentionTolerantLock($lock) : $lock;
     }
 }
