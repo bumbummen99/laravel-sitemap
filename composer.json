@@ -8,7 +8,7 @@
         "laravel-sitemap"
     ],
     "homepage": "https://github.com/skyraptor/laravel-sitemap",
-    "license": "MIT",
+    "license": "AGPL-3.0-only",
     "authors": [
         {
             "name": "Patrick Henninger",
@@ -18,7 +18,8 @@
     ],
     "require": {
         "php": "^8.3",
-        "illuminate/support": "^12.0||^13.0"
+        "laravel/framework": "^12.0||^13.0",
+        "spatie/laravel-sitemap": "^7.4||^8.0"
     },
     "require-dev": {
         "larastan/larastan": "^3.9",
@@ -28,7 +29,11 @@
         "pestphp/pest": "^4.6||^5.0",
         "pestphp/pest-plugin-laravel": "^4.1||^5.0",
         "pestphp/pest-plugin-type-coverage": "^4.0||^5.0",
-        "phpstan/extension-installer": "^1.4"
+        "phpstan/extension-installer": "^1.4",
+        "spatie/laravel-settings": "^3.10.2"
+    },
+    "suggest": {
+        "spatie/laravel-settings": "^3.10.2 for the optional tracked settings integration"
     },
     "autoload": {
         "psr-4": {
@@ -74,6 +79,12 @@
         "test:unit": [
             "vendor/bin/pest --parallel"
         ],
+        "test:mysql": [
+            "Composer\\Config::disableProcessTimeout",
+            "@putenv SITEMAP_TEST_MYSQL=1",
+            "@putenv SITEMAP_TEST_REDIS=1",
+            "vendor/bin/pest"
+        ],
         "test": [
             "@analyse",
             "@lint:check",
@@ -87,7 +98,7 @@
     "extra": {
         "laravel": {
             "providers": [
-                "SkyRaptor\\LaravelSitemap\\LaravelSitemapServiceProvider"
+                "SkyRaptor\\LaravelSitemap\\Providers\\LaravelSitemapServiceProvider"
             ],
             "aliases": {
                 "LaravelSitemap": "SkyRaptor\\LaravelSitemap\\Facades\\LaravelSitemap"

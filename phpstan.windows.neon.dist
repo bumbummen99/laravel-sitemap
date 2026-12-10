@@ -1,0 +1,13 @@
+# TEMPORARY WORKAROUND: parallel Larastan workers race on Testbench's shared
+# bootstrap/cache/services.php, which fails on Windows ("Access is denied").
+# Fixed upstream in larastan/larastan (isolate manifest caches per worker).
+# Once that fix is released and required in composer.json, delete this file,
+# its export-ignore entry, and the "PHPStan (Windows)" workflow step, and drop
+# the `if: runner.os != 'Windows'` condition from the "PHPStan" step.
+
+includes:
+    - phpstan.neon.dist
+
+parameters:
+    parallel:
+        maximumNumberOfProcesses: 1

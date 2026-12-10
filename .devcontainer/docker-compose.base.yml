@@ -1,0 +1,52 @@
+# Shared by every PHP version's devcontainer; each version's docker-compose.yml only names
+# the project and sets PHP_VERSION. MySQL and Redis match the CI services, so
+# `composer test:mysql` runs the same suite as the MySQL job.
+services:
+  workspace:
+    build:
+      context: .
+    volumes:
+      - ..:/workspaces/laravel-sitemap:cached
+    command: sleep infinity
+    # Reap orphans such as `php -S` workers whose server the fleet simulation stops.
+    init: true
+    environment:
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_DATABASE: laravel_sitemap_test
+      DB_USERNAME: root
+      DB_PASSWORD: password
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: password
+      MYSQL_DATABASE: laravel_sitemap_test
+    volumes:
+      - mysql:/var/lib/mysql
+    healthcheck:
+      # TCP only: the entrypoint initializes the database on a temporary server without networking.
+      test: ['CMD', 'mysqladmin', 'ping', '--host=127.0.0.1', '--user=root', '--password=password']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      # The first start initializes an empty data volume, which can take a while.
+      start_period: 120s
+
+  redis:
+    image: redis:7
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  mysql:
