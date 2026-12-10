@@ -36,20 +36,38 @@ class SitemapChanges
      */
     public static function recordModel(array $pages, Model $model): void
     {
+        // A changed primary key outdates the URLs rendered for the old key too.
+        self::recordKeys($pages, $model::class, [$model->getKey(), $model->getOriginal($model->getKeyName())], $model->getConnectionName());
+    }
+
+    /**
+     * Record changed models by key, e.g. after a bulk update or direct SQL, so builds re-render
+     * only their URLs. Keys that cannot be stored change their pages as a whole.
+     *
+     * @param  list<string>  $pages
+     * @param  class-string<Model>  $model
+     * @param  iterable<mixed>  $keys
+     */
+    public static function recordKeys(array $pages, string $model, iterable $keys, ?string $connection = null): void
+    {
         if ($pages === []) {
             return;
         }
 
-        $keys = [];
+        $storable = [];
+        $whole = false;
 
-        // A changed primary key outdates the URLs rendered for the old key too.
-        foreach ([$model->getKey(), $model->getOriginal($model->getKeyName())] as $key) {
+        foreach ($keys as $key) {
             if (is_int($key) || (is_string($key) && $key !== '' && strlen($key) <= self::MAX_KEY_LENGTH)) {
-                $keys[] = (string) $key;
+                $storable[(string) $key] = true;
+            } elseif ($key !== null) {
+                $whole = true;
             }
         }
 
-        self::request($pages, $model->getConnectionName(), full: false, model: $keys === [] ? null : $model::class, keys: $keys);
+        $storable = $whole ? [] : array_map(strval(...), array_keys($storable));
+
+        self::request($pages, $connection, full: false, model: $storable === [] ? null : $model, keys: $storable);
     }
 
     public static function requestFullRebuild(): void

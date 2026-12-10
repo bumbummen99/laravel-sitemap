@@ -120,9 +120,12 @@ class SitemapController
         }
 
         // A build loads only the files it changed; the others are read from the publication.
-        return $files->stream($filename) === null && in_array($filename, $files->names(), true)
+        $file = $files->stream($filename) === null && in_array($filename, $files->names(), true)
             ? $this->reader->published($filename)
             : PublishedFile::from($files, $filename);
+
+        // One build takes a bounded share of the changes; more may be waiting for the next one.
+        return ($this->requestState()['pending'] ?? true) ? $file?->withUpdatePending(true) : $file;
     }
 
     /** @return array{pending: bool, revision: int|null}|null */

@@ -19,6 +19,7 @@ class SitemapSnapshotStore
     public function __construct(
         private readonly DatabaseManager $database,
         private readonly SitemapLayout $layout,
+        private readonly SitemapBuildStore $builds,
     ) {}
 
     /** The published snapshot, or null before the first build. */
@@ -37,8 +38,9 @@ class SitemapSnapshotStore
     }
 
     /**
-     * @return array{revision: int, files: SitemapFiles}|null The published revision and its
-     *                                                        XML files, or null before the first build.
+     * @return array{revision: int, files: SitemapFiles}|null The published revision and its XML
+     *                                                        files, or null before the first build or while
+     *                                                        a build changes the stored URLs.
      */
     public function restorePublishedFiles(): ?array
     {
@@ -47,7 +49,7 @@ class SitemapSnapshotStore
         return $connection->transaction(function () use ($connection): ?array {
             $snapshot = $this->lock($connection);
 
-            return $snapshot === null ? null : [
+            return $snapshot === null || $this->builds->changesStoredUrls($connection) ? null : [
                 'revision' => $snapshot->revision,
                 'files' => $this->layout->restore($connection, $snapshot->renderOptions()),
             ];
@@ -86,18 +88,24 @@ class SitemapSnapshotStore
      * Store the revision after the locked one within the caller's transaction.
      *
      * @param  list<string>  $entryKeys
-     * @return int The committed revision.
+     * @param  PublicationId  $publication  The cache publication of the new revision.
      */
-    public function commit(Connection $connection, ?int $lockedRevision, array $entryKeys, SitemapRenderOptions $options): int
+    public function commit(Connection $connection, ?int $lockedRevision, array $entryKeys, SitemapRenderOptions $options, PublicationId $publication): void
     {
-        $revision = ($lockedRevision ?? 0) + 1;
+        if ($publication->revision !== ($lockedRevision ?? 0) + 1) {
+            throw new LogicException('The publication belongs to another revision.');
+        }
 
         $connection->table('sitemap_snapshots')->upsert(
-            [SitemapSnapshot::row($entryKeys, $options, $revision)],
+            [[...SitemapSnapshot::row($entryKeys, $options, $publication->revision), 'publication' => $publication->value]],
             ['id'],
-            ['entry_keys', 'render_options', 'revision'],
+            ['entry_keys', 'render_options', 'revision', 'publication'],
         );
+    }
 
-        return $revision;
+    /** The cache publication committed with the published revision, or null before the first build. */
+    public function publishedPublication(): ?PublicationId
+    {
+        return PublicationId::parse(SitemapSnapshot::query()->useWritePdo()->whereKey(SitemapSnapshot::ID)->value('publication'));
     }
 }

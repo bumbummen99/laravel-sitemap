@@ -10,13 +10,13 @@ enum GenerationAttempt
     /** Another process holds the generation lock and builds instead. */
     case LockHeld;
 
-    /** The build took every pending change, or there was nothing to take. */
+    /** The build published every pending change, or there was nothing to build. */
     case CaughtUp;
 
-    /** The build took as many changes as one build may, so more are probably waiting. */
+    /** Work is left: the build ran out of time, or more changes are pending after it published. */
     case Behind;
 
-    /** Render jobs are rendering outdated entries in parallel; the last one queues the build. */
+    /** Render jobs are rendering outdated entries in parallel; each queues the build when done. */
     case Rendering;
 
     /** Whether another process carries the pending work on: the lock holder or the render jobs. */

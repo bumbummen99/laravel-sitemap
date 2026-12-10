@@ -14,6 +14,7 @@ use SkyRaptor\LaravelSitemap\Http\Controllers\SitemapController;
 use SkyRaptor\LaravelSitemap\Services\SitemapFiles;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 use SkyRaptor\LaravelSitemap\Services\SitemapRenderOptions;
+use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 use SkyRaptor\LaravelSitemap\Services\TemporarySitemapStream;
 use Spatie\Sitemap\Tags\Url;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -27,7 +28,9 @@ function renderSitemapEntry(SitemapEntryContract $entry): SitemapFiles
     app()->instance($entry::class, $entry);
     config(['laravel-sitemap.entries' => [$entry::class]]);
 
-    return app(SitemapGenerator::class)->generate() ?? throw new RuntimeException('The sitemap was not published.');
+    app(SitemapGenerator::class)->generate() ?? throw new RuntimeException('The sitemap was not published.');
+
+    return app(SitemapSnapshotCache::class)->cached()->files ?? throw new RuntimeException('The sitemap was not cached.');
 }
 
 function streamedSitemapHash(StreamedResponse $response): string
@@ -202,7 +205,8 @@ it('builds and restores a large sitemap within a 128 MiB PHP allocation budget',
 
     gc_collect_cycles();
     memory_reset_peak_usage();
-    $files = app(SitemapGenerator::class)->generate();
+    app(SitemapGenerator::class)->generate();
+    $files = app(SitemapSnapshotCache::class)->cached()->files;
     $stream = $files->stream('sitemap.xml');
     $hash = $stream->hash();
     $urls = 0;
@@ -269,7 +273,8 @@ it('streams a media-heavy split publication within 128 MiB', function (): void {
 
     gc_collect_cycles();
     memory_reset_peak_usage();
-    $files = app(SitemapGenerator::class)->generate();
+    app(SitemapGenerator::class)->generate();
+    $files = app(SitemapSnapshotCache::class)->cached()->files;
     expect(count($files))->toBeGreaterThan(2);
     $hashes = [];
     $bytes = 0;

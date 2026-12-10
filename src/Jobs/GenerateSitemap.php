@@ -51,18 +51,18 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
     public function handle(SitemapGenerator $generator, SitemapSnapshotCache $cache): void
     {
-        // A backlog drains in bounded builds back to back; half the timeout leaves room for the last one.
+        // A backlog drains in bounded batches back to back; half the timeout leaves room for the last one.
         $deadline = microtime(true) + $this->timeout / 2;
 
         do {
-            $attempt = $generator->tryGeneratePending();
+            $attempt = $generator->tryGeneratePending($deadline);
         } while ($attempt === GenerationAttempt::Behind && microtime(true) < $deadline);
 
         if ($attempt->continuesElsewhere()) {
             return;
         }
 
-        if (SitemapChange::hasPending()) {
+        if ($attempt === GenerationAttempt::Behind || SitemapChange::hasPending()) {
             self::dispatch();
 
             return;

@@ -28,12 +28,12 @@ class GenerateSitemapCommand extends Command
 
         try {
             if ($generator->generate() === null) {
-                $this->info('A newer request arrived; a later build will publish it.');
+                $this->info('The sitemap is up to date.');
             } else {
                 $this->info('Sitemap generated.');
             }
         } catch (LockTimeoutException) {
-            $this->info('Another build is running; the next sitemap request completes the rebuild.');
+            $this->info('Another process is building the sitemap; the rebuild runs after it.');
         }
 
         return self::SUCCESS;

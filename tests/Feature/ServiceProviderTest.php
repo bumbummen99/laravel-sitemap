@@ -29,11 +29,12 @@ it('creates the sitemap tables on migrate and removes them on rollback', functio
     ];
     $tables = [
         'sitemap_page_modifications',
-        'sitemap_rebuilds',
         'sitemap_changes',
         'sitemap_urls',
         'sitemap_segments',
-        'sitemap_staged_scopes',
+        'sitemap_builds',
+        'sitemap_build_entries',
+        'sitemap_build_keys',
         'sitemap_staged_urls',
         'sitemap_snapshots',
     ];

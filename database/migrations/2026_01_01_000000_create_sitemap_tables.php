@@ -16,10 +16,6 @@ return new class extends Migration
             $table->unsignedBigInteger('cache_version')->default(0);
         });
 
-        Schema::create('sitemap_rebuilds', function (Blueprint $table): void {
-            $table->unsignedTinyInteger('id')->primary();
-        });
-
         Schema::create('sitemap_changes', function (Blueprint $table): void {
             $table->id();
             $table->string('page')->nullable();
@@ -52,37 +48,68 @@ return new class extends Migration
             $table->index('url_hash');
         });
 
-        // The published child sitemaps; a build re-assembles only those whose URLs changed.
+        // The child sitemaps. A build keeps their usage current as URLs move and re-assembles only
+        // the dirty ones.
         Schema::create('sitemap_segments', function (Blueprint $table): void {
             $table->unsignedInteger('segment')->primary();
             $table->unsignedInteger('tags');
             $table->unsignedBigInteger('bytes');
+            // The published file, or '' until a build assembles the segment for the first time.
             $table->char('hash', 32);
             $table->unsignedBigInteger('size');
-            $table->timestamp('modified_at');
+            $table->timestamp('modified_at')->nullable();
+            $table->boolean('dirty')->default(false);
+            $table->index(['dirty', 'segment']);
         });
 
-        // What a build or its parallel render jobs rendered for one claimed batch of changes, so a
-        // retry reuses it. A scope without item_key covers the whole entry.
-        Schema::create('sitemap_staged_scopes', function (Blueprint $table): void {
-            $table->id();
+        // The build in progress: what it renders and its position, so any process resumes it in
+        // bounded steps. Its row lock serializes the steps.
+        Schema::create('sitemap_builds', function (Blueprint $table): void {
+            $table->unsignedTinyInteger('id')->primary();
+            $table->char('build', 32);
+            // The claimed changes it consumes when it publishes.
             $table->char('capture', 32);
+            $table->unsignedBigInteger('revision')->nullable();
+            $table->longText('entry_keys');
+            $table->longText('render_options');
+            $table->longText('removed_entry_keys');
+            $table->boolean('relayout');
+            $table->string('change_marker')->nullable();
+            $table->string('step', 16);
+            $table->string('entry_key', 64)->nullable();
+            $table->unsignedBigInteger('cursor')->default(0);
+            // Holds the files assembled so far, so cache cleanup keeps them until the build publishes.
+            $table->string('publication')->nullable();
+            $table->boolean('changed')->default(false);
+        });
+
+        // What the build renders of each outdated entry, and how far it got.
+        Schema::create('sitemap_build_entries', function (Blueprint $table): void {
+            $table->string('entry_key', 64)->primary();
+            // Without keys, the whole entry: its cursor is the last rendered model key.
+            $table->boolean('whole');
+            $table->text('cursor')->nullable();
+            $table->boolean('rendered')->default(false);
+        });
+
+        // The models to re-render of entries that are not rendered as a whole.
+        Schema::create('sitemap_build_keys', function (Blueprint $table): void {
+            $table->id();
             $table->string('entry_key', 64);
-            // The rendered URLs of the entry, written before the scope was recorded.
-            $table->char('stage', 32);
-            $table->string('item_key', 191)->nullable();
-            $table->index(['capture', 'entry_key']);
+            $table->string('item_key', 191);
+            $table->index(['entry_key', 'id']);
         });
 
         Schema::create('sitemap_staged_urls', function (Blueprint $table): void {
             $table->id();
-            $table->char('stage', 32);
+            $table->string('entry_key', 64);
             $table->string('item_key', 191);
             $table->char('url_hash', 32);
             $table->longText('xml');
             $table->char('xml_hash', 32);
             $table->unsignedInteger('bytes');
-            $table->index(['stage', 'item_key', 'url_hash']);
+            $table->index(['entry_key', 'item_key', 'url_hash']);
+            $table->index(['entry_key', 'id']);
         });
 
         Schema::create('sitemap_snapshots', function (Blueprint $table): void {
@@ -90,6 +117,8 @@ return new class extends Migration
             $table->longText('entry_keys');
             $table->longText('render_options');
             $table->unsignedBigInteger('revision')->default(0);
+            // The cache publication of the revision, so a lost cache pointer is restored without re-assembly.
+            $table->string('publication')->nullable();
         });
     }
 
@@ -97,11 +126,12 @@ return new class extends Migration
     {
         Schema::dropIfExists('sitemap_snapshots');
         Schema::dropIfExists('sitemap_staged_urls');
-        Schema::dropIfExists('sitemap_staged_scopes');
+        Schema::dropIfExists('sitemap_build_keys');
+        Schema::dropIfExists('sitemap_build_entries');
+        Schema::dropIfExists('sitemap_builds');
         Schema::dropIfExists('sitemap_segments');
         Schema::dropIfExists('sitemap_urls');
         Schema::dropIfExists('sitemap_changes');
-        Schema::dropIfExists('sitemap_rebuilds');
         Schema::dropIfExists('sitemap_page_modifications');
     }
 };

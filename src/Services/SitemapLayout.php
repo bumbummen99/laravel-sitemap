@@ -13,7 +13,8 @@ use stdClass;
 /**
  * @internal Stores one row per published URL and lays the rows out in child sitemaps ("segments")
  * that keep their URLs across builds. A build replaces only the rows of what it rendered, and
- * re-assembles only the segments whose rows changed.
+ * re-assembles only the segments whose rows changed. Every method does one bounded batch, so
+ * builds of any size progress in short transactions; segments track their usage as rows move.
  */
 class SitemapLayout
 {
@@ -24,50 +25,406 @@ class SitemapLayout
 
     private const int KEY_BATCH_SIZE = 500;
 
+    private const array DELETED_COLUMNS = ['stored.id', 'stored.item_key', 'stored.url_hash', 'stored.bytes', 'stored.segment'];
+
     public function __construct(private readonly SitemapRenderer $renderer) {}
 
     /**
-     * Apply the batch's staged renders and remove the rows of removed entries, within the build's
-     * commit transaction. A URL is listed once, by the first row placed for it.
+     * Unplace a batch of rows, because the render options changed. The first batch empties every segment.
      *
-     * @param  list<string>  $removedEntryKeys
-     * @return array<int, TemporarySitemapStream|null> The segments whose content changed, by number; null when removed.
+     * @return int|null The cursor of the next batch, or null when done.
      */
-    public function apply(
-        Connection $connection,
-        StagedUrls $staged,
-        string $capture,
-        array $removedEntryKeys,
-        SitemapRenderOptions $options,
-        bool $relayout,
-    ): array {
-        $dirty = $relayout ? $this->resetPlacement($connection) : [];
-
-        foreach ($staged->scopes($connection, $capture) as $entryKey => $staging) {
-            $this->insertChangedRows($connection, $entryKey, $staging['stage']);
-            $dirty += $this->deleteStaleRows($connection, $entryKey, $staging['stage'], $staging['scope']);
+    public function reset(Connection $connection, int $afterId): ?int
+    {
+        if ($afterId === 0) {
+            $connection->table('sitemap_segments')->update(['tags' => 0, 'bytes' => 0, 'dirty' => true]);
         }
 
-        foreach ($removedEntryKeys as $entryKey) {
-            $dirty += $this->deleteStaleRows($connection, $entryKey, null, RenderScope::whole());
-        }
+        $ids = $connection->table('sitemap_urls')->where('id', '>', $afterId)
+            ->orderBy('id')->limit(self::BATCH_SIZE)->pluck('id')->map(intval(...))->all();
+        $connection->table('sitemap_urls')->whereIn('id', $ids)->whereNotNull('segment')->update(['segment' => null]);
 
-        $limit = $options->maxBytesPerSitemap - $this->renderer->urlSetBytes($options);
-        $usage = $this->usage($connection, array_keys($dirty));
-        $this->evictOverflow($connection, $usage, $options->maxTagsPerSitemap, $limit);
-        $dirty += $this->placePendingRows($connection, $usage, $options->maxTagsPerSitemap, $limit);
-        ksort($dirty);
-
-        return $this->reassemble($connection, array_keys($dirty), $options);
+        return count($ids) < self::BATCH_SIZE ? null : (int) end($ids);
     }
 
     /**
-     * The published files: the changed segments as given, the others as expected hashes, which
-     * the cache already holds from the build that last changed them.
+     * Store a batch of the entry's staged rows that differ from its stored ones, unplaced.
      *
-     * @param  array<int, TemporarySitemapStream|null>  $changed
+     * @return int|null The cursor of the next batch, or null when done.
      */
-    public function files(Connection $connection, SitemapRenderOptions $options, array $changed = []): SitemapFiles
+    public function insert(Connection $connection, string $entryKey, int $afterId): ?int
+    {
+        $ids = $connection->table('sitemap_staged_urls')->where('entry_key', $entryKey)->where('id', '>', $afterId)
+            ->orderBy('id')->limit(self::BATCH_SIZE)->pluck('id')->map(intval(...))->all();
+
+        if ($ids !== []) {
+            $connection->table('sitemap_urls')->insertUsing(
+                ['entry_key', 'item_key', 'url_hash', 'xml', 'xml_hash', 'bytes'],
+                $connection->table('sitemap_staged_urls as staged')
+                    ->where('staged.entry_key', $entryKey)
+                    ->whereBetween('staged.id', [$ids[0], end($ids)])
+                    ->whereNotExists(fn (Builder $query): Builder => $query->from('sitemap_urls as unchanged')
+                        ->whereColumn('unchanged.entry_key', 'staged.entry_key')
+                        ->whereColumn('unchanged.item_key', 'staged.item_key')
+                        ->whereColumn('unchanged.url_hash', 'staged.url_hash')
+                        ->whereColumn('unchanged.xml_hash', 'staged.xml_hash'))
+                    ->orderBy('staged.id')
+                    ->select(['staged.entry_key', 'staged.item_key', 'staged.url_hash', 'staged.xml', 'staged.xml_hash', 'staged.bytes']),
+            );
+        }
+
+        return count($ids) < self::BATCH_SIZE ? null : (int) end($ids);
+    }
+
+    /**
+     * Delete a batch of the entry's stored rows that its staged rows no longer contain: among
+     * all its rows, or only among those of the given models.
+     *
+     * @param  (callable(int): array<int, string>)|null  $keys  The next model keys after a cursor, by cursor; null for all rows.
+     * @return int|null The cursor of the next batch, or null when done.
+     */
+    public function delete(Connection $connection, string $entryKey, ?callable $keys, int $after): ?int
+    {
+        $stale = $connection->table('sitemap_urls as stored')
+            ->where('stored.entry_key', $entryKey)
+            ->whereNotExists(fn (Builder $staged): Builder => $staged->from('sitemap_staged_urls as staged')
+                ->whereColumn('staged.entry_key', 'stored.entry_key')
+                ->whereColumn('staged.item_key', 'stored.item_key')
+                ->whereColumn('staged.url_hash', 'stored.url_hash')
+                ->whereColumn('staged.xml_hash', 'stored.xml_hash'));
+
+        if ($keys !== null) {
+            $batch = $keys($after);
+
+            foreach (array_chunk(array_values($batch), self::KEY_BATCH_SIZE) as $itemKeys) {
+                $this->deleteRows($connection, $entryKey, (clone $stale)->whereIn('stored.item_key', $itemKeys)->get(self::DELETED_COLUMNS)->all());
+            }
+
+            return $batch === [] ? null : (int) array_key_last($batch);
+        }
+
+        $ids = $connection->table('sitemap_urls')->where('entry_key', $entryKey)->where('id', '>', $after)
+            ->orderBy('id')->limit(self::BATCH_SIZE)->pluck('id')->map(intval(...))->all();
+
+        if ($ids !== []) {
+            $this->deleteRows($connection, $entryKey, $stale->whereBetween('stored.id', [$ids[0], end($ids)])->get(self::DELETED_COLUMNS)->all());
+        }
+
+        return count($ids) < self::BATCH_SIZE ? null : (int) end($ids);
+    }
+
+    /**
+     * Delete a batch of the rows of an entry that is no longer configured.
+     *
+     * @return bool Whether none are left.
+     */
+    public function remove(Connection $connection, string $entryKey): bool
+    {
+        $rows = $connection->table('sitemap_urls as stored')->where('stored.entry_key', $entryKey)
+            ->orderBy('stored.id')->limit(self::BATCH_SIZE)->get(self::DELETED_COLUMNS)->all();
+        $this->deleteRows($connection, $entryKey, $rows);
+
+        return count($rows) < self::BATCH_SIZE;
+    }
+
+    /**
+     * Delete the rows. A changed URL hands its segment to the row replacing it, so changing a URL
+     * re-assembles only its own segment; a removed URL lets a duplicate of it be placed again.
+     *
+     * @param  array<int, stdClass>  $rows  Rows of the entry.
+     */
+    private function deleteRows(Connection $connection, string $entryKey, array $rows): void
+    {
+        if ($rows === []) {
+            return;
+        }
+
+        $listed = array_filter($rows, static fn (stdClass $row): bool => $row->segment !== null && (int) $row->segment >= 0);
+        $replacements = $this->replacements($connection, $entryKey, $listed);
+        $usage = [];
+        $handovers = [];
+        $removedUrls = [];
+
+        foreach ($listed as $row) {
+            $segment = (int) $row->segment;
+            $usage[$segment] ??= ['tags' => 0, 'bytes' => 0];
+            $usage[$segment]['bytes'] -= (int) $row->bytes;
+            $replacement = $replacements[$row->item_key."\0".$row->url_hash] ?? null;
+
+            if ($replacement === null) {
+                $usage[$segment]['tags']--;
+                $removedUrls[] = (string) $row->url_hash;
+            } else {
+                $usage[$segment]['bytes'] += (int) $replacement->bytes;
+                $handovers[$segment][] = (int) $replacement->id;
+            }
+        }
+
+        foreach (array_chunk(array_map(static fn (stdClass $row): int => (int) $row->id, $rows), self::BATCH_SIZE) as $ids) {
+            $connection->table('sitemap_urls')->whereIn('id', $ids)->delete();
+        }
+
+        foreach ($handovers as $segment => $ids) {
+            $connection->table('sitemap_urls')->whereIn('id', $ids)->update(['segment' => $segment]);
+        }
+
+        foreach (array_chunk(array_values(array_unique($removedUrls)), self::BATCH_SIZE) as $urlHashes) {
+            $connection->table('sitemap_urls')->where('segment', self::DUPLICATE)->whereIn('url_hash', $urlHashes)
+                ->update(['segment' => null]);
+        }
+
+        foreach ($usage as $segment => $delta) {
+            $connection->table('sitemap_segments')->where('segment', $segment)->incrementEach($delta, ['dirty' => true]);
+        }
+    }
+
+    /**
+     * The unplaced rows that replace the given listed rows: the same URL of the same model.
+     *
+     * @param  array<int, stdClass>  $listed
+     * @return array<string, stdClass> By item key and URL hash.
+     */
+    private function replacements(Connection $connection, string $entryKey, array $listed): array
+    {
+        $replacements = [];
+
+        foreach (array_chunk(array_values(array_unique(array_map(static fn (stdClass $row): string => (string) $row->url_hash, $listed))), self::KEY_BATCH_SIZE) as $urlHashes) {
+            $rows = $connection->table('sitemap_urls')->where('entry_key', $entryKey)->whereNull('segment')
+                ->whereIn('url_hash', $urlHashes)->get(['id', 'item_key', 'url_hash', 'bytes']);
+
+            foreach ($rows as $row) {
+                $replacements[$row->item_key."\0".$row->url_hash] = $row;
+            }
+        }
+
+        return $replacements;
+    }
+
+    /**
+     * Make room in one overfull segment, or else place a batch of unplaced rows in the first
+     * segments with room, in insertion order, opening new segments under the lowest free numbers.
+     * A URL listed already becomes a duplicate.
+     *
+     * @return bool Whether every row is placed.
+     */
+    public function place(Connection $connection, SitemapRenderOptions $options): bool
+    {
+        $maxTags = $options->maxTagsPerSitemap;
+        $maxBytes = $options->maxBytesPerSitemap - $this->renderer->urlSetBytes($options);
+        $usage = [];
+
+        foreach ($connection->table('sitemap_segments')->orderBy('segment')->get(['segment', 'tags', 'bytes']) as $segment) {
+            $usage[(int) $segment->segment] = ['tags' => (int) $segment->tags, 'bytes' => (int) $segment->bytes];
+        }
+
+        foreach ($usage as $segment => $used) {
+            if ($used['tags'] > $maxTags || $used['bytes'] > $maxBytes) {
+                $this->evict($connection, $segment, $used, $maxTags, $maxBytes);
+
+                return false;
+            }
+        }
+
+        $rows = $connection->table('sitemap_urls')->whereNull('segment')
+            ->orderBy('id')->limit(self::BATCH_SIZE)->get(['id', 'url_hash', 'bytes'])->all();
+
+        if ($rows === []) {
+            return true;
+        }
+
+        $listed = array_fill_keys($connection->table('sitemap_urls')->where('segment', '>=', 0)
+            ->whereIn('url_hash', array_map(static fn (stdClass $row): string => (string) $row->url_hash, $rows))
+            ->pluck('url_hash')->map(strval(...))->all(), true);
+        $candidates = array_keys(array_filter($usage, static fn (array $used): bool => $used['tags'] < $maxTags && $used['bytes'] < $maxBytes));
+        $nextNumber = 0;
+        $placements = [];
+        $placed = [];
+
+        foreach ($rows as $row) {
+            $urlHash = (string) $row->url_hash;
+            $bytes = (int) $row->bytes;
+
+            if ($bytes > $maxBytes) {
+                throw new LogicException('A sitemap URL fragment exceeds the configured byte limit.');
+            }
+
+            if (isset($listed[$urlHash])) {
+                $placements[self::DUPLICATE][] = (int) $row->id;
+
+                continue;
+            }
+
+            $listed[$urlHash] = true;
+
+            while (($segment = $candidates[0] ?? null) === null
+                || $usage[$segment]['tags'] >= $maxTags
+                || $usage[$segment]['bytes'] + $bytes > $maxBytes) {
+                if ($segment !== null) {
+                    array_shift($candidates);
+
+                    continue;
+                }
+
+                while (isset($usage[$nextNumber])) {
+                    $nextNumber++;
+                }
+
+                if ($nextNumber >= SitemapRenderOptions::MAX_SITEMAP_ITEMS) {
+                    throw new LogicException('A sitemap index cannot contain more than 50000 child sitemaps.');
+                }
+
+                $usage[$nextNumber] = ['tags' => 0, 'bytes' => 0];
+                $connection->table('sitemap_segments')->insert([
+                    'segment' => $nextNumber, 'tags' => 0, 'bytes' => 0, 'hash' => '', 'size' => 0, 'dirty' => true,
+                ]);
+                $candidates = [$nextNumber];
+            }
+
+            $usage[$segment]['tags']++;
+            $usage[$segment]['bytes'] += $bytes;
+            $placements[$segment][] = (int) $row->id;
+            $placed[$segment] = true;
+        }
+
+        foreach ($placements as $segment => $ids) {
+            $connection->table('sitemap_urls')->whereIn('id', $ids)->update(['segment' => $segment]);
+        }
+
+        foreach (array_keys($placed) as $segment) {
+            $connection->table('sitemap_segments')->where('segment', $segment)
+                ->update([...$usage[$segment], 'dirty' => true]);
+        }
+
+        return count($rows) < self::BATCH_SIZE;
+    }
+
+    /**
+     * A changed URL keeps its segment even when it grew, so move the segment's newest rows back
+     * to placement until it fits.
+     *
+     * @param  array{tags: int, bytes: int}  $used
+     */
+    private function evict(Connection $connection, int $segment, array $used, int $maxTags, int $maxBytes): void
+    {
+        $evicted = [];
+        $beforeId = PHP_INT_MAX;
+
+        while ($used['tags'] > $maxTags || $used['bytes'] > $maxBytes) {
+            $rows = $connection->table('sitemap_urls')->where('segment', $segment)->where('id', '<', $beforeId)
+                ->orderByDesc('id')->limit(self::BATCH_SIZE)->get(['id', 'bytes'])->all();
+
+            if ($rows === []) {
+                throw new LogicException('The usage of a sitemap segment does not match its URLs.');
+            }
+
+            foreach ($rows as $row) {
+                if ($used['tags'] <= $maxTags && $used['bytes'] <= $maxBytes) {
+                    break;
+                }
+
+                $evicted[] = (int) $row->id;
+                $used['tags']--;
+                $used['bytes'] -= (int) $row->bytes;
+                $beforeId = (int) $row->id;
+            }
+        }
+
+        foreach (array_chunk($evicted, self::BATCH_SIZE) as $ids) {
+            $connection->table('sitemap_urls')->whereIn('id', $ids)->update(['segment' => null]);
+        }
+
+        $connection->table('sitemap_segments')->where('segment', $segment)->update([...$used, 'dirty' => true]);
+    }
+
+    /**
+     * Correct the recorded usage of the segment from its rows.
+     *
+     * @return bool Whether the segment fits the limits.
+     */
+    public function verifyUsage(Connection $connection, int $segment, SitemapRenderOptions $options): bool
+    {
+        $actual = $connection->table('sitemap_urls')->where('segment', $segment)
+            ->selectRaw('count(*) as tags, coalesce(sum(bytes), 0) as bytes')->first();
+        $used = ['tags' => (int) ($actual->tags ?? 0), 'bytes' => (int) ($actual->bytes ?? 0)];
+        $connection->table('sitemap_segments')->where('segment', $segment)
+            ->where(fn (Builder $query): Builder => $query->where('tags', '!=', $used['tags'])->orWhere('bytes', '!=', $used['bytes']))
+            ->update($used);
+
+        return $used['tags'] <= $options->maxTagsPerSitemap
+            && $used['bytes'] <= $options->maxBytesPerSitemap - $this->renderer->urlSetBytes($options);
+    }
+
+    /** The lowest segment whose rows changed since it was last assembled, if any. */
+    public function nextDirtySegment(Connection $connection): ?int
+    {
+        $segment = $connection->table('sitemap_segments')->useWritePdo()->where('dirty', true)->min('segment');
+
+        return $segment === null ? null : (int) $segment;
+    }
+
+    /** The hash of the segment's published file: empty before it was first assembled, null without the segment. */
+    public function storedHash(Connection $connection, int $segment): ?string
+    {
+        $hash = $connection->table('sitemap_segments')->useWritePdo()->where('segment', $segment)->value('hash');
+
+        return $hash === null ? null : (string) $hash;
+    }
+
+    /**
+     * Assemble the segment from its rows.
+     *
+     * @return TemporarySitemapStream|null The file, or null when the segment has no rows left.
+     */
+    public function assemble(Connection $connection, int $segment, SitemapRenderOptions $options): ?TemporarySitemapStream
+    {
+        $tags = 0;
+        $fragments = function () use ($connection, $segment, &$tags): iterable {
+            foreach ($this->fragments($connection, $segment) as $fragment) {
+                $tags++;
+
+                yield $fragment;
+            }
+        };
+        $stream = $this->renderer->assembleUrlSet($fragments(), $options);
+
+        return $tags === 0 ? null : $stream;
+    }
+
+    /**
+     * Record the assembled file of the segment, or remove the segment without rows.
+     *
+     * @return bool Whether the published file changed.
+     */
+    public function storeSegment(Connection $connection, int $segment, ?TemporarySitemapStream $stream): bool
+    {
+        $stored = $connection->table('sitemap_segments')->where('segment', $segment)->first(['hash']);
+
+        if ($stored === null) {
+            return false;
+        }
+
+        if ($stream === null) {
+            $connection->table('sitemap_segments')->where('segment', $segment)->delete();
+
+            return (string) $stored->hash !== '';
+        }
+
+        $changed = (string) $stored->hash !== $stream->hash();
+        $connection->table('sitemap_segments')->where('segment', $segment)->update([
+            'dirty' => false,
+            ...$changed ? ['hash' => $stream->hash(), 'size' => $stream->size(), 'modified_at' => Carbon::now()->toDateTimeString()] : [],
+        ]);
+
+        return $changed;
+    }
+
+    /**
+     * The published files: the given streams, the other segments as expected hashes, which the
+     * cache holds from the build that last changed them.
+     *
+     * @param  array<int, TemporarySitemapStream>  $streams
+     */
+    public function files(Connection $connection, SitemapRenderOptions $options, array $streams = []): SitemapFiles
     {
         $segments = $connection->table('sitemap_segments')->orderBy('segment')->get(['segment', 'hash', 'size', 'modified_at']);
         $files = new SitemapFiles;
@@ -83,8 +440,8 @@ class SitemapLayout
 
         foreach ($segments as $segment) {
             $number = (int) $segment->segment;
-            $name = $single ? 'sitemap.xml' : "sitemap_{$number}.xml";
-            $stream = $changed[$number] ?? null;
+            $name = $single ? 'sitemap.xml' : self::segmentName($number);
+            $stream = $streams[$number] ?? null;
             $stream === null
                 ? $files->expect($name, (string) $segment->hash, (int) $segment->size)
                 : $files->add($name, $stream);
@@ -94,6 +451,22 @@ class SitemapLayout
         if (! $single) {
             $files->add('sitemap.xml', $this->renderer->assembleIndex($modifiedAt, $options));
         }
+
+        return $files;
+    }
+
+    /**
+     * The assembled files so far and the given one, so cache cleanup keeps them until the build publishes.
+     */
+    public function assembledFiles(Connection $connection, int $segment, TemporarySitemapStream $stream): SitemapFiles
+    {
+        $files = new SitemapFiles;
+
+        foreach ($connection->table('sitemap_segments')->where('dirty', false)->where('hash', '!=', '')->get(['segment', 'hash', 'size']) as $assembled) {
+            $files->expect(self::segmentName((int) $assembled->segment), (string) $assembled->hash, (int) $assembled->size);
+        }
+
+        $files->add(self::segmentName($segment), $stream);
 
         return $files;
     }
@@ -110,329 +483,9 @@ class SitemapLayout
         return $this->files($connection, $options, $streams);
     }
 
-    /** @return array<int, true> */
-    private function resetPlacement(Connection $connection): array
+    private static function segmentName(int $segment): string
     {
-        $segments = $connection->table('sitemap_segments')->pluck('segment')->all();
-        $connection->table('sitemap_urls')->whereNotNull('segment')->update(['segment' => null]);
-
-        return array_fill_keys(array_map(intval(...), $segments), true);
-    }
-
-    /**
-     * Insert the staged rows that differ from the stored ones. A changed URL keeps the segment of
-     * the row it replaces, so changing a URL re-assembles only its own segment.
-     */
-    private function insertChangedRows(Connection $connection, string $entryKey, string $stage): void
-    {
-        $changed = $connection->table('sitemap_staged_urls as staged')
-            ->where('staged.stage', $stage)
-            ->whereNotExists(fn (Builder $query): Builder => $query->from('sitemap_urls as unchanged')
-                ->where('unchanged.entry_key', $entryKey)
-                ->whereColumn('unchanged.item_key', 'staged.item_key')
-                ->whereColumn('unchanged.url_hash', 'staged.url_hash')
-                ->whereColumn('unchanged.xml_hash', 'staged.xml_hash'))
-            ->selectRaw('? as entry_key', [$entryKey])
-            ->addSelect(['staged.item_key', 'staged.url_hash', 'staged.xml', 'staged.xml_hash', 'staged.bytes'])
-            ->selectSub(fn (Builder $query): Builder => $query->from('sitemap_urls as replaced')
-                ->selectRaw('max(replaced.segment)')
-                ->where('replaced.entry_key', $entryKey)
-                ->whereColumn('replaced.item_key', 'staged.item_key')
-                ->whereColumn('replaced.url_hash', 'staged.url_hash')
-                ->where('replaced.segment', '>=', 0), 'segment')
-            ->orderBy('staged.id');
-
-        $connection->table('sitemap_urls')->insertUsing(
-            ['entry_key', 'item_key', 'url_hash', 'xml', 'xml_hash', 'bytes', 'segment'],
-            $changed,
-        );
-    }
-
-    /**
-     * Delete the scope's stored rows that the staged rows no longer contain, or all of them
-     * without a stage. Duplicates of a deleted listed URL are placed again.
-     *
-     * @return array<int, true> The segments that lost rows.
-     */
-    private function deleteStaleRows(Connection $connection, string $entryKey, ?string $stage, RenderScope $scope): array
-    {
-        $stale = function (?array $keys, int $afterId) use ($connection, $entryKey, $stage): Builder {
-            $query = $connection->table('sitemap_urls as stored')
-                ->where('stored.entry_key', $entryKey)
-                ->select(['stored.id', 'stored.url_hash', 'stored.segment']);
-
-            if ($stage !== null) {
-                $query->whereNotExists(fn (Builder $staged): Builder => $staged->from('sitemap_staged_urls as staged')
-                    ->where('staged.stage', $stage)
-                    ->whereColumn('staged.item_key', 'stored.item_key')
-                    ->whereColumn('staged.url_hash', 'stored.url_hash')
-                    ->whereColumn('staged.xml_hash', 'stored.xml_hash'));
-            }
-
-            return $keys === null
-                ? $query->where('stored.id', '>', $afterId)->orderBy('stored.id')->limit(self::BATCH_SIZE)
-                : $query->whereIn('stored.item_key', $keys);
-        };
-
-        $dirty = [];
-
-        if ($scope->keys !== null) {
-            foreach (array_chunk($scope->keys, self::KEY_BATCH_SIZE) as $keys) {
-                $dirty += $this->deleteRows($connection, $stale($keys, 0)->get()->all());
-            }
-
-            return $dirty;
-        }
-
-        $afterId = 0;
-
-        do {
-            $rows = $stale(null, $afterId)->get()->all();
-            $dirty += $this->deleteRows($connection, $rows);
-            $afterId = $rows === [] ? $afterId : (int) end($rows)->id;
-        } while (count($rows) === self::BATCH_SIZE);
-
-        return $dirty;
-    }
-
-    /**
-     * @param  array<int, stdClass>  $rows
-     * @return array<int, true>
-     */
-    private function deleteRows(Connection $connection, array $rows): array
-    {
-        $dirty = [];
-        $listedUrls = [];
-
-        foreach ($rows as $row) {
-            if ($row->segment !== null && (int) $row->segment >= 0) {
-                $dirty[(int) $row->segment] = true;
-                $listedUrls[] = (string) $row->url_hash;
-            }
-        }
-
-        foreach (array_chunk(array_map(static fn (stdClass $row): int => (int) $row->id, $rows), self::BATCH_SIZE) as $ids) {
-            $connection->table('sitemap_urls')->whereIn('id', $ids)->delete();
-        }
-
-        foreach (array_chunk(array_values(array_unique($listedUrls)), self::BATCH_SIZE) as $urlHashes) {
-            $connection->table('sitemap_urls')->where('segment', self::DUPLICATE)->whereIn('url_hash', $urlHashes)
-                ->update(['segment' => null]);
-        }
-
-        return $dirty;
-    }
-
-    /**
-     * The URLs and bytes of every segment: stored for untouched ones, counted for the given ones.
-     *
-     * @param  list<int>  $counted
-     * @return array<int, array{tags: int, bytes: int}>
-     */
-    private function usage(Connection $connection, array $counted): array
-    {
-        $usage = [];
-
-        foreach ($connection->table('sitemap_segments')->get(['segment', 'tags', 'bytes']) as $segment) {
-            $usage[(int) $segment->segment] = ['tags' => (int) $segment->tags, 'bytes' => (int) $segment->bytes];
-        }
-
-        foreach (array_chunk($counted, self::KEY_BATCH_SIZE) as $segments) {
-            foreach ($segments as $segment) {
-                $usage[$segment] = ['tags' => 0, 'bytes' => 0];
-            }
-
-            $counts = $connection->table('sitemap_urls')->whereIn('segment', $segments)->groupBy('segment')
-                ->select('segment')->selectRaw('count(*) as tags, sum(bytes) as bytes')->get();
-
-            foreach ($counts as $count) {
-                $usage[(int) $count->segment] = ['tags' => (int) $count->tags, 'bytes' => (int) $count->bytes];
-            }
-        }
-
-        return $usage;
-    }
-
-    /**
-     * A changed URL keeps its segment even when it grew, so move the newest rows of overfull
-     * segments back to placement.
-     *
-     * @param  array<int, array{tags: int, bytes: int}>  $usage
-     */
-    private function evictOverflow(Connection $connection, array &$usage, int $maxTags, int $maxBytes): void
-    {
-        foreach ($usage as $segment => $used) {
-            if ($used['tags'] <= $maxTags && $used['bytes'] <= $maxBytes) {
-                continue;
-            }
-
-            $evicted = [];
-            $beforeId = PHP_INT_MAX;
-
-            while ($used['tags'] > $maxTags || $used['bytes'] > $maxBytes) {
-                $rows = $connection->table('sitemap_urls')->where('segment', $segment)->where('id', '<', $beforeId)
-                    ->orderByDesc('id')->limit(self::BATCH_SIZE)->get(['id', 'bytes'])->all();
-
-                if ($rows === []) {
-                    throw new LogicException('The usage of a sitemap segment does not match its URLs.');
-                }
-
-                foreach ($rows as $row) {
-                    if ($used['tags'] <= $maxTags && $used['bytes'] <= $maxBytes) {
-                        break;
-                    }
-
-                    $evicted[] = (int) $row->id;
-                    $used['tags']--;
-                    $used['bytes'] -= (int) $row->bytes;
-                    $beforeId = (int) $row->id;
-                }
-            }
-
-            foreach (array_chunk($evicted, self::BATCH_SIZE) as $ids) {
-                $connection->table('sitemap_urls')->whereIn('id', $ids)->update(['segment' => null]);
-            }
-
-            $usage[$segment] = $used;
-        }
-    }
-
-    /**
-     * Place unplaced rows in the first segments with room, in insertion order, opening new
-     * segments under the lowest free numbers. A URL listed already becomes a duplicate.
-     *
-     * @param  array<int, array{tags: int, bytes: int}>  $usage
-     * @return array<int, true> The segments that gained rows.
-     */
-    private function placePendingRows(Connection $connection, array $usage, int $maxTags, int $maxBytes): array
-    {
-        ksort($usage);
-        $candidates = array_keys(array_filter($usage, static fn (array $used): bool => $used['tags'] < $maxTags && $used['bytes'] < $maxBytes));
-        $nextNumber = 0;
-        $dirty = [];
-        $afterId = 0;
-
-        do {
-            $rows = $connection->table('sitemap_urls')->whereNull('segment')->where('id', '>', $afterId)
-                ->orderBy('id')->limit(self::BATCH_SIZE)->get(['id', 'url_hash', 'bytes'])->all();
-
-            if ($rows === []) {
-                break;
-            }
-
-            $listed = array_fill_keys($connection->table('sitemap_urls')->where('segment', '>=', 0)
-                ->whereIn('url_hash', array_map(static fn (object $row): string => (string) $row->url_hash, $rows))
-                ->pluck('url_hash')->map(strval(...))->all(), true);
-            $placements = [];
-
-            foreach ($rows as $row) {
-                $urlHash = (string) $row->url_hash;
-                $bytes = (int) $row->bytes;
-
-                if ($bytes > $maxBytes) {
-                    throw new LogicException('A sitemap URL fragment exceeds the configured byte limit.');
-                }
-
-                if (isset($listed[$urlHash])) {
-                    $placements[self::DUPLICATE][] = (int) $row->id;
-
-                    continue;
-                }
-
-                $listed[$urlHash] = true;
-
-                while (($segment = $candidates[0] ?? null) === null
-                    || $usage[$segment]['tags'] >= $maxTags
-                    || $usage[$segment]['bytes'] + $bytes > $maxBytes) {
-                    if ($segment !== null) {
-                        array_shift($candidates);
-
-                        continue;
-                    }
-
-                    while (isset($usage[$nextNumber])) {
-                        $nextNumber++;
-                    }
-
-                    if ($nextNumber >= SitemapRenderOptions::MAX_SITEMAP_ITEMS) {
-                        throw new LogicException('A sitemap index cannot contain more than 50000 child sitemaps.');
-                    }
-
-                    $usage[$nextNumber] = ['tags' => 0, 'bytes' => 0];
-                    $candidates = [$nextNumber];
-                }
-
-                $usage[$segment]['tags']++;
-                $usage[$segment]['bytes'] += $bytes;
-                $placements[$segment][] = (int) $row->id;
-                $dirty[$segment] = true;
-            }
-
-            foreach ($placements as $segment => $ids) {
-                $connection->table('sitemap_urls')->whereIn('id', $ids)->update(['segment' => $segment]);
-            }
-
-            $afterId = (int) end($rows)->id;
-        } while (count($rows) === self::BATCH_SIZE);
-
-        return $dirty;
-    }
-
-    /**
-     * Re-assemble the segments and store those whose content changed.
-     *
-     * @param  list<int>  $segments
-     * @return array<int, TemporarySitemapStream|null>
-     */
-    private function reassemble(Connection $connection, array $segments, SitemapRenderOptions $options): array
-    {
-        $stored = [];
-        $changed = [];
-
-        foreach (array_chunk($segments, self::KEY_BATCH_SIZE) as $batch) {
-            foreach ($connection->table('sitemap_segments')->whereIn('segment', $batch)->get(['segment', 'hash']) as $segment) {
-                $stored[(int) $segment->segment] = (string) $segment->hash;
-            }
-        }
-
-        foreach ($segments as $segment) {
-            $tags = 0;
-            $bytes = 0;
-            $fragments = function () use ($connection, $segment, &$tags, &$bytes): iterable {
-                foreach ($this->fragments($connection, $segment) as $fragment) {
-                    $tags++;
-                    $bytes += strlen($fragment);
-
-                    yield $fragment;
-                }
-            };
-            $stream = $this->renderer->assembleUrlSet($fragments(), $options);
-
-            if ($tags === 0) {
-                if (isset($stored[$segment])) {
-                    $connection->table('sitemap_segments')->where('segment', $segment)->delete();
-                    $changed[$segment] = null;
-                }
-
-                continue;
-            }
-
-            if (($stored[$segment] ?? null) === $stream->hash()) {
-                continue;
-            }
-
-            $connection->table('sitemap_segments')->upsert([[
-                'segment' => $segment,
-                'tags' => $tags,
-                'bytes' => $bytes,
-                'hash' => $stream->hash(),
-                'size' => $stream->size(),
-                'modified_at' => Carbon::now()->toDateTimeString(),
-            ]], ['segment'], ['tags', 'bytes', 'hash', 'size', 'modified_at']);
-            $changed[$segment] = $stream;
-        }
-
-        return $changed;
+        return "sitemap_{$segment}.xml";
     }
 
     /** @return iterable<string> */

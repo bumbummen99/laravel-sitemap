@@ -251,6 +251,17 @@ class SitemapSnapshotCache
 
     private function restoreFromSnapshot(): ?SitemapPublication
     {
+        $payload = $this->snapshots->publishedPublication();
+
+        // The payload outlived its pointer: point at it again rather than assemble it from the stored URLs.
+        if ($payload !== null && $this->publications->isComplete($payload) && $this->publish($payload)) {
+            $files = $this->publications->read($payload);
+
+            if ($files !== null) {
+                return new SitemapPublication($payload, $files);
+            }
+        }
+
         $published = $this->snapshots->restorePublishedFiles();
 
         if ($published === null) {

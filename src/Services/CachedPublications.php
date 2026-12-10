@@ -40,35 +40,9 @@ class CachedPublications
     public function stage(int $revision, SitemapFiles $sitemaps): PublicationId
     {
         $publicationId = PublicationId::forRevision($revision);
-        $manifest = PublicationManifest::describe($sitemaps);
-        $cache = $this->store->repository();
-
-        // Register before writing and store the manifest first, so the payload of a process
-        // killed mid-staging can still be found and removed by prune().
-        $this->updateRegistry(static fn (array $registry): array => [...$registry, $publicationId->value => now()->getTimestamp()]);
 
         try {
-            if (! $cache->forever($this->manifestKey($publicationId), $manifest->toCache())) {
-                throw new RuntimeException('Failed to stage the sitemap publication.');
-            }
-
-            foreach ($sitemaps->streams() as $name => $file) {
-                $index = 0;
-
-                foreach ($file->chunks() as $data) {
-                    $key = $this->chunkKey($file->hash(), $index++);
-
-                    // Files are content addressed, and some stores (MySQL upserts) report rewriting
-                    // identical data as a failure.
-                    if (! $cache->forever($key, $data) && $cache->get($key) !== $data) {
-                        throw new RuntimeException('Failed to stage a sitemap file chunk.');
-                    }
-                }
-
-                if ($index !== $manifest->files[$name]['chunks']) {
-                    throw new RuntimeException('A sitemap file changed while it was staged.');
-                }
-            }
+            $this->store($publicationId, $sitemaps);
         } catch (Throwable $exception) {
             $this->discard($publicationId);
 
@@ -78,13 +52,51 @@ class CachedPublications
         return $publicationId;
     }
 
+    /**
+     * Store or replace the files of a publication no pointer references yet, e.g. the files a
+     * build has assembled so far. Every store renews its registration, so cleanup keeps it.
+     */
+    public function store(PublicationId $publicationId, SitemapFiles $sitemaps): void
+    {
+        $manifest = PublicationManifest::describe($sitemaps);
+        $cache = $this->store->repository();
+
+        // Register before writing and store the manifest first, so the payload of a process
+        // killed mid-staging can still be found and removed by prune().
+        $this->updateRegistry(static fn (array $registry): array => [...$registry, $publicationId->value => now()->getTimestamp()]);
+
+        $manifestKey = $this->manifestKey($publicationId);
+
+        if (! $cache->forever($manifestKey, $manifest->toCache()) && $cache->get($manifestKey) !== $manifest->toCache()) {
+            throw new RuntimeException('Failed to stage the sitemap publication.');
+        }
+
+        foreach ($sitemaps->streams() as $name => $file) {
+            $index = 0;
+
+            foreach ($file->chunks() as $data) {
+                $key = $this->chunkKey($file->hash(), $index++);
+
+                // Files are content addressed, and some stores (MySQL upserts) report rewriting
+                // identical data as a failure.
+                if (! $cache->forever($key, $data) && $cache->get($key) !== $data) {
+                    throw new RuntimeException('Failed to stage a sitemap file chunk.');
+                }
+            }
+
+            if ($index !== $manifest->files[$name]['chunks']) {
+                throw new RuntimeException('A sitemap file changed while it was staged.');
+            }
+        }
+    }
+
     /** The verified files, optionally only one of them, or null when part of the publication is missing. */
     public function read(PublicationId $publicationId, ?string $filename = null): ?SitemapFiles
     {
         $cache = $this->store->repository();
         $manifest = PublicationManifest::parse($cache->get($this->manifestKey($publicationId)));
 
-        if ($manifest === null) {
+        if ($manifest === null || ! $manifest->isServable()) {
             Log::warning('Ignoring a sitemap publication with a missing or invalid payload.');
 
             return null;
@@ -131,7 +143,7 @@ class CachedPublications
         $store = $this->store->repository()->getStore();
         $manifest = PublicationManifest::parse($store->get($this->manifestKey($publicationId)));
 
-        if ($manifest === null) {
+        if ($manifest === null || ! $manifest->isServable()) {
             return false;
         }
 

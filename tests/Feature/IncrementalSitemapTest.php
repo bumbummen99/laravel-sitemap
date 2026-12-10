@@ -3,12 +3,15 @@
 declare(strict_types=1);
 
 use Illuminate\Cache\Events\WritingKey;
+use Illuminate\Foundation\Auth\User;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
+use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
+use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\CallbackSitemapEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapPostsEntry;
@@ -33,11 +36,11 @@ beforeEach(function (): void {
         /** @param list<list<string>|null> $rendered */
         public function __construct(private array &$rendered) {}
 
-        public function urlsByItem(?array $keys = null): iterable
+        public function urlsByItem(?array $keys = null, ?string $afterKey = null): iterable
         {
             $this->rendered[] = $keys;
 
-            return parent::urlsByItem($keys);
+            return parent::urlsByItem($keys, $afterKey);
         }
     };
     app()->instance($entry::class, $entry);
@@ -104,4 +107,46 @@ it('lists a URL once and promotes its duplicate when the listed one is removed',
     Bus::dispatchNow(new GenerateSitemap);
 
     expect(substr_count($locations(), '<loc>https://example.test/blog/1</loc>'))->toBe(1);
+});
+
+it('re-renders only the models a bulk change records by key', function (): void {
+    // A bulk update fires no model events; the application records the changed keys itself.
+    SitemapTestModel::query()->whereIn('id', [1, 4])->update(['updated_at' => Carbon::parse('2026-01-02 UTC')]);
+    SitemapChanges::recordKeys(['posts'], SitemapTestModel::class, [1, 4]);
+    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->last());
+
+    expect($this->renderedKeys)->toBe([['1', '4']]);
+    $this->get('/sitemap.xml')->assertOk();
+    $this->get('/sitemap_0.xml')->assertOk()->assertSee('2026-01-02', false);
+});
+
+it('maps a change of a related model to the listed models it outdates', function (): void {
+    $rendered = &$this->renderedKeys;
+    $entry = new class($rendered) extends SitemapPostsEntry
+    {
+        /** @param list<list<string>|null> $rendered */
+        public function __construct(private array &$rendered) {}
+
+        public function outdatedItemKeys(string $model, array $keys): ?iterable
+        {
+            // E.g. an author renamed on every post they wrote.
+            return $model === User::class ? [2, 3] : parent::outdatedItemKeys($model, $keys);
+        }
+
+        public function urlsByItem(?array $keys = null, ?string $afterKey = null): iterable
+        {
+            $this->rendered[] = $keys;
+
+            return parent::urlsByItem($keys, $afterKey);
+        }
+    };
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+    app(SitemapGenerator::class)->generate();
+    $this->renderedKeys = [];
+
+    SitemapChanges::recordKeys(['posts'], User::class, [7]);
+    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->last());
+
+    expect($this->renderedKeys)->toBe([['2', '3']]);
 });

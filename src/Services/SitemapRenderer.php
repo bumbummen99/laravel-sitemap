@@ -9,6 +9,7 @@ use LogicException;
 use RuntimeException;
 use SkyRaptor\LaravelSitemap\Contracts\KeyedSitemapEntry;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
+use Spatie\Sitemap\Tags\Url;
 
 /**
  * @phpstan-type RenderedUrl array{item_key: string, url_hash: string, xml: string, xml_hash: string, bytes: int}
@@ -18,36 +19,47 @@ class SitemapRenderer
     private const string FRAGMENT_MARKER = '<!-- sitemap URL fragments -->';
 
     /**
-     * Render the entry's URL fragments, or only those of the scope's models, each once per model.
+     * Render the URL fragments of each of the entry's models by key, each URL once per model.
+     * Without keys, render every model after the given key, in key order; an entry that does not
+     * list models renders as one item. Consume each item's URLs before the next item.
      *
-     * @return iterable<RenderedUrl>
+     * @param  list<string>|null  $keys
+     * @return iterable<string, iterable<RenderedUrl>>
      */
-    public function renderUrls(SitemapEntry $entry, RenderScope $scope): iterable
+    public function renderItems(SitemapEntry $entry, ?array $keys = null, ?string $afterKey = null): iterable
     {
-        $items = $entry instanceof KeyedSitemapEntry ? $entry->urlsByItem($scope->keys) : ['' => $entry->urls()];
+        $items = $entry instanceof KeyedSitemapEntry ? $entry->urlsByItem($keys, $afterKey) : ['' => $entry->urls()];
 
         foreach ($items as $key => $urls) {
-            $itemKey = self::itemKey((string) $key);
-            $seenUrls = [];
+            yield (string) $key => $this->renderUrls($entry, self::itemKey((string) $key), $urls);
+        }
+    }
 
-            foreach ($urls as $tag) {
-                $urlHash = hash('xxh128', $tag->url);
+    /**
+     * @param  iterable<Url>  $urls
+     * @return iterable<RenderedUrl>
+     */
+    private function renderUrls(SitemapEntry $entry, string $itemKey, iterable $urls): iterable
+    {
+        $rendered = [];
 
-                if (isset($seenUrls[$urlHash])) {
-                    continue;
-                }
+        foreach ($urls as $tag) {
+            $urlHash = hash('xxh128', $tag->url);
 
-                $seenUrls[$urlHash] = true;
-                $xml = trim($this->renderView('sitemap::'.$tag->getType(), ['tag' => $tag]));
-
-                if (! str_starts_with($xml, '<url>') || ! str_ends_with($xml, '</url>')) {
-                    throw new RuntimeException('Expected a sitemap URL fragment for '.$entry::class.'.');
-                }
-
-                $xml = '    '.$xml."\n";
-
-                yield ['item_key' => $itemKey, 'url_hash' => $urlHash, 'xml' => $xml, 'xml_hash' => hash('xxh128', $xml), 'bytes' => strlen($xml)];
+            if (isset($rendered[$urlHash])) {
+                continue;
             }
+
+            $rendered[$urlHash] = true;
+            $xml = trim($this->renderView('sitemap::'.$tag->getType(), ['tag' => $tag]));
+
+            if (! str_starts_with($xml, '<url>') || ! str_ends_with($xml, '</url>')) {
+                throw new RuntimeException('Expected a sitemap URL fragment for '.$entry::class.'.');
+            }
+
+            $xml = '    '.$xml."\n";
+
+            yield ['item_key' => $itemKey, 'url_hash' => $urlHash, 'xml' => $xml, 'xml_hash' => hash('xxh128', $xml), 'bytes' => strlen($xml)];
         }
     }
 

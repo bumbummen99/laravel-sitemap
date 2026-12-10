@@ -540,9 +540,10 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
         ->and(SitemapChange::hasPending())->toBeFalse()
         ->and(DB::table('jobs')->count())->toBe(0)
         ->and(DB::table('failed_jobs')->count())->toBe(0)
-        ->and(DB::table('sitemap_staged_scopes')->count())->toBe(0)
+        ->and(DB::table('sitemap_builds')->count())->toBe(0)
+        ->and(DB::table('sitemap_build_entries')->count())->toBe(0)
         ->and(DB::table('sitemap_staged_urls')->count())->toBe(0)
-        ->and(DB::table('sitemap_urls')->whereNull('segment')->count())->toBe(0);
+        ->and(DB::table('sitemap_urls')->where(fn ($query) => $query->whereNull('segment')->orWhere('segment', '<', 0))->count())->toBe(0);
 
     // No leftovers: only the active publication remains in the cache, and no staged URLs.
     $active = app(SitemapSnapshotCache::class)->activePublicationId();

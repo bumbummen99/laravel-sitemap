@@ -14,7 +14,7 @@ final readonly class SitemapChangeBatch
     /** Bounds the work, memory and duration of one build; a larger backlog spans several builds. */
     public const int MAX_CHANGES = 50_000;
 
-    private const string NONE = 'none';
+    public const string NONE = 'none';
 
     /**
      * @param  array<string, array{count: int, changed_at: string}>  $pages
@@ -51,31 +51,14 @@ final readonly class SitemapChangeBatch
     }
 
     /**
-     * The changed keys of the page when every change of it concerns an instance of the model,
-     * or null when only re-rendering the whole page reflects them.
+     * The changed keys of the page by model class, or null when a change of the page concerns no
+     * particular model, so only re-rendering the whole page reflects it.
      *
-     * @param  class-string  $model
-     * @return list<string>|null
+     * @return array<string, list<string>>|null
      */
-    public function changedKeys(string $page, string $model): ?array
+    public function changedModels(string $page): ?array
     {
-        $items = $this->items[$page] ?? null;
-
-        if ($items === null) {
-            return null;
-        }
-
-        $keys = [];
-
-        foreach ($items as $changedModel => $modelKeys) {
-            if (! is_a($changedModel, $model, true)) {
-                return null;
-            }
-
-            array_push($keys, ...$modelKeys);
-        }
-
-        return array_values(array_unique($keys));
+        return $this->items[$page] ?? null;
     }
 
     /** Whether this batch took as many changes as one build may, so more are probably waiting. */

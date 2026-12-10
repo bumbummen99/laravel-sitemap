@@ -535,9 +535,10 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
     }
 
     expect(DB::table('failed_jobs')->count())->toBe(0)
-        ->and(DB::table('sitemap_staged_scopes')->count())->toBe(0)
+        ->and(DB::table('sitemap_builds')->count())->toBe(0)
+        ->and(DB::table('sitemap_build_entries')->count())->toBe(0)
         ->and(DB::table('sitemap_staged_urls')->count())->toBe(0)
-        ->and(DB::table('sitemap_urls')->whereNull('segment')->count())->toBe(0);
+        ->and(DB::table('sitemap_urls')->where(fn ($query) => $query->whereNull('segment')->orWhere('segment', '<', 0))->count())->toBe(0);
 
     $active = app(SitemapSnapshotCache::class)->activePublicationId();
     expect($active?->revision)->toBe($publishedRevision())

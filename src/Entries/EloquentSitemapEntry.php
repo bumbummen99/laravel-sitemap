@@ -37,10 +37,17 @@ abstract class EloquentSitemapEntry extends SitemapEntrySource implements KeyedS
         return in_array($query->getModel()::class, $this->trackedModels(), true) ? [$query] : [];
     }
 
-    /** @return class-string<Model> */
-    public function itemModel(): string
+    /**
+     * Changes of the listed model outdate only its own URLs. Override to map changes of related
+     * models, such as a renamed category, to the listed models they appear in.
+     *
+     * @param  string  $model  The class of the changed models, as recorded.
+     * @param  list<string>  $keys
+     * @return iterable<int|string>|null
+     */
+    public function outdatedItemKeys(string $model, array $keys): ?iterable
     {
-        return $this->query()->getModel()::class;
+        return is_a($model, $this->query()->getModel()::class, true) ? $keys : null;
     }
 
     /** @return iterable<Url> Final: builds render through urlsByItem(), so override that instead. */
@@ -55,11 +62,9 @@ abstract class EloquentSitemapEntry extends SitemapEntrySource implements KeyedS
      * @param  list<string>|null  $keys
      * @return iterable<int|string, list<Url>>
      */
-    public function urlsByItem(?array $keys = null): iterable
+    public function urlsByItem(?array $keys = null, ?string $afterKey = null): iterable
     {
-        $models = $keys === null
-            ? $this->query()->useWritePdo()->lazyById(self::CHUNK_SIZE)
-            : $this->modelsWithKeys($keys);
+        $models = $keys === null ? $this->modelsAfter($afterKey) : $this->modelsWithKeys($keys);
 
         foreach ($models as $model) {
             $key = $model->getKey();
@@ -70,6 +75,19 @@ abstract class EloquentSitemapEntry extends SitemapEntrySource implements KeyedS
 
             yield $key => iterator_to_array($this->urlsForTag($this->getUrlForModel($model), $this->lastModificationDateFor($model), $model), false);
         }
+    }
+
+    /** @return iterable<Model> */
+    private function modelsAfter(?string $afterKey): iterable
+    {
+        $query = $this->query()->useWritePdo();
+
+        if ($afterKey !== null) {
+            $model = $query->getModel();
+            $query->where($model->getQualifiedKeyName(), '>', $model->getKeyType() === 'int' ? (int) $afterKey : $afterKey);
+        }
+
+        return $query->lazyById(self::CHUNK_SIZE);
     }
 
     /**

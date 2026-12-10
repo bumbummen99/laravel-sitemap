@@ -4,129 +4,179 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Services;
 
-use Closure;
+use Generator;
 use Illuminate\Database\Connection;
-use Illuminate\Database\DatabaseManager;
-use Throwable;
+use RuntimeException;
+use SkyRaptor\LaravelSitemap\Contracts\KeyedSitemapEntry;
+use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 
 /**
- * @internal URLs rendered for one claimed batch of changes, kept apart from the published URLs
- * until the build commits, so a retried build or parallel render jobs never render them twice.
+ * @internal URLs rendered for the build in progress, kept apart from the published URLs until
+ * the build applies them. Entries that list models render in chunks that each commit with their
+ * progress, so a render of any size resumes where it stopped and never stages a model twice.
+ * Other entries stage in one transaction.
  *
  * @phpstan-import-type RenderedUrl from SitemapRenderer
  */
 class StagedUrls
 {
+    private const int CHUNK_SIZE = 1000;
+
     private const int WRITE_BATCH_SIZE = 500;
 
-    public function __construct(private readonly DatabaseManager $database) {}
+    private const int SPOOL_MEMORY_BYTES = 1_048_576;
+
+    public function __construct(
+        private readonly SitemapRenderer $renderer,
+        private readonly SitemapBuildStore $builds,
+    ) {}
 
     /**
-     * Write the rendered URLs without holding any lock, then record their scope while $current
-     * confirms that no build published meanwhile. Unrecorded rows are removed.
+     * Render the entry's outstanding chunks until it is staged or the deadline passes. An entry no
+     * longer configured stages nothing more; the next build removes it.
      *
-     * @param  iterable<RenderedUrl>  $urls
-     * @param  Closure(): bool  $current  Runs inside the recording transaction.
-     * @return bool Whether the URLs were staged; false when a build published or another process staged the entry first.
+     * @param  float|null  $deadline  A microtime() after which no further chunk starts.
+     * @return bool Whether the entry is staged.
      */
-    public function stage(Connection $connection, string $capture, string $entryKey, RenderScope $scope, iterable $urls, Closure $current): bool
+    public function render(Connection $connection, string $build, string $entryKey, ?SitemapEntry $entry, ?float $deadline): bool
     {
-        $stage = bin2hex(random_bytes(16));
-        $rows = [];
+        while (($staged = $this->stage($connection, $build, $entryKey, $entry)) === false) {
+            if ($deadline !== null && microtime(true) >= $deadline) {
+                return false;
+            }
+        }
+
+        return $staged === true;
+    }
+
+    /**
+     * Delete a batch of the entry's staged URLs.
+     *
+     * @return bool Whether none are left.
+     */
+    public function discard(Connection $connection, string $entryKey): bool
+    {
+        $ids = $connection->table('sitemap_staged_urls')->where('entry_key', $entryKey)
+            ->orderBy('id')->limit(self::CHUNK_SIZE)->pluck('id')->all();
+        $connection->table('sitemap_staged_urls')->whereIn('id', $ids)->delete();
+
+        return count($ids) < self::CHUNK_SIZE;
+    }
+
+    /**
+     * Render the entry's next chunk into a spool file, outside any transaction, then store it with
+     * its progress in a transaction that holds the entry's row lock. When another process staged
+     * the chunk first, store nothing: the caller continues from the recorded progress.
+     *
+     * @return bool|null True when the entry is staged, false when chunks are left, or null when the
+     *                   build is no longer in progress.
+     */
+    private function stage(Connection $connection, string $build, string $entryKey, ?SitemapEntry $entry): ?bool
+    {
+        $progress = $this->builds->renderProgress($connection, $entryKey);
+
+        if ($progress === null || $progress['rendered']) {
+            return $progress === null ? null : true;
+        }
+
+        $spool = fopen('php://temp/maxmemory:'.self::SPOOL_MEMORY_BYTES, 'w+b') ?: throw new RuntimeException('Unable to open a sitemap render spool.');
 
         try {
+            $urls = $this->renderChunk($connection, $entryKey, $entry, $progress['whole'], $progress['cursor']);
+
             foreach ($urls as $url) {
-                $rows[] = ['stage' => $stage, ...$url];
-
-                if (count($rows) === self::WRITE_BATCH_SIZE) {
-                    $connection->table('sitemap_staged_urls')->insert($rows);
-                    $rows = [];
-                }
+                fwrite($spool, json_encode($url, JSON_THROW_ON_ERROR)."\n");
             }
 
-            if ($rows !== []) {
-                $connection->table('sitemap_staged_urls')->insert($rows);
-            }
+            [$cursor, $rendered] = $urls->getReturn();
+            rewind($spool);
 
-            $staged = $connection->transaction(function () use ($connection, $capture, $entryKey, $scope, $stage, $current): bool {
-                if (! $current() || $connection->table('sitemap_staged_scopes')->where('capture', $capture)->where('entry_key', $entryKey)->exists()) {
-                    return false;
+            return $connection->transaction(function () use ($connection, $build, $entryKey, $progress, $spool, $cursor, $rendered): ?bool {
+                if ($this->builds->lock($connection, $build, shared: true) === null) {
+                    return null;
                 }
 
-                foreach (array_chunk($scope->keys ?? [null], self::WRITE_BATCH_SIZE) as $keys) {
-                    $connection->table('sitemap_staged_scopes')->insert(array_map(
-                        static fn (?string $key): array => ['capture' => $capture, 'entry_key' => $entryKey, 'stage' => $stage, 'item_key' => $key],
-                        $keys,
-                    ));
+                $locked = $this->builds->renderProgress($connection, $entryKey, lock: true);
+
+                if ($locked === null) {
+                    return null;
                 }
 
-                return true;
+                if ($locked['rendered'] || $locked['cursor'] !== $progress['cursor']) {
+                    return $locked['rendered'];
+                }
+
+                $this->insertSpooled($connection, $entryKey, $spool);
+                $this->builds->saveRenderProgress($connection, $entryKey, $cursor, $rendered);
+
+                return $rendered;
             });
-        } catch (Throwable $exception) {
-            $this->discardStage($connection, $stage);
-
-            throw $exception;
+        } finally {
+            fclose($spool);
         }
-
-        if (! $staged) {
-            $this->discardStage($connection, $stage);
-        }
-
-        return $staged;
     }
 
-    /** @return array<string, true> The entries already staged for the batch. */
-    public function stagedEntryKeys(string $capture): array
+    /** @param resource $spool */
+    private function insertSpooled(Connection $connection, string $entryKey, mixed $spool): void
     {
-        $entryKeys = $this->database->connection()->table('sitemap_staged_scopes')->useWritePdo()
-            ->where('capture', $capture)->distinct()->pluck('entry_key');
+        $batch = [];
 
-        return array_fill_keys(array_map(strval(...), $entryKeys->all()), true);
+        while (($line = fgets($spool)) !== false) {
+            /** @var RenderedUrl $url */
+            $url = json_decode($line, true, flags: JSON_THROW_ON_ERROR);
+            $batch[] = ['entry_key' => $entryKey, ...$url];
+
+            if (count($batch) === self::WRITE_BATCH_SIZE) {
+                $connection->table('sitemap_staged_urls')->insert($batch);
+                $batch = [];
+            }
+        }
+
+        if ($batch !== []) {
+            $connection->table('sitemap_staged_urls')->insert($batch);
+        }
     }
 
     /**
-     * The staged scopes of the batch by entry.
+     * The URLs of the entry's next chunk, as they render.
      *
-     * @return array<string, array{stage: string, scope: RenderScope}>
+     * @return Generator<int, RenderedUrl, mixed, array{string|null, bool}> Returns the progress after the chunk and whether it was the last.
      */
-    public function scopes(Connection $connection, string $capture): array
+    private function renderChunk(Connection $connection, string $entryKey, ?SitemapEntry $entry, bool $whole, ?string $cursor): Generator
     {
-        $keys = [];
-        $stages = [];
+        if ($entry === null) {
+            return [$cursor, true];
+        }
 
-        foreach ($connection->table('sitemap_staged_scopes')->where('capture', $capture)
-            ->lazyById(self::WRITE_BATCH_SIZE) as $scope) {
-            $entryKey = (string) $scope->entry_key;
-            $stages[$entryKey] = (string) $scope->stage;
+        if (! $entry instanceof KeyedSitemapEntry) {
+            foreach ($this->renderer->renderItems($entry) as $urls) {
+                yield from $urls;
+            }
 
-            if ($scope->item_key === null) {
-                $keys[$entryKey] = null;
-            } elseif (! array_key_exists($entryKey, $keys) || $keys[$entryKey] !== null) {
-                $keys[$entryKey][] = (string) $scope->item_key;
+            return [null, true];
+        }
+
+        if (! $whole) {
+            $keys = $this->builds->keys($connection, $entryKey, (int) $cursor, self::CHUNK_SIZE);
+
+            foreach ($this->renderer->renderItems($entry, array_values($keys)) as $urls) {
+                yield from $urls;
+            }
+
+            return [$keys === [] ? $cursor : (string) array_key_last($keys), count($keys) < self::CHUNK_SIZE];
+        }
+
+        $items = 0;
+
+        foreach ($this->renderer->renderItems($entry, null, $cursor) as $key => $urls) {
+            yield from $urls;
+            $cursor = $key;
+
+            if (++$items === self::CHUNK_SIZE) {
+                break;
             }
         }
 
-        $scopes = [];
-
-        foreach ($stages as $entryKey => $stage) {
-            $scopes[$entryKey] = [
-                'stage' => $stage,
-                'scope' => $keys[$entryKey] === null ? RenderScope::whole() : RenderScope::items($keys[$entryKey]),
-            ];
-        }
-
-        return $scopes;
-    }
-
-    /** Remove every staged URL. A commit makes all other stagings stale, including those of killed processes. */
-    public function discard(Connection $connection): void
-    {
-        $connection->table('sitemap_staged_scopes')->delete();
-        $connection->table('sitemap_staged_urls')->delete();
-    }
-
-    private function discardStage(Connection $connection, string $stage): void
-    {
-        $connection->table('sitemap_staged_urls')->where('stage', $stage)->delete();
+        return [$cursor, $items < self::CHUNK_SIZE];
     }
 }

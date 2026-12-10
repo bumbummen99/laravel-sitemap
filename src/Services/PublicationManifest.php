@@ -31,7 +31,7 @@ final readonly class PublicationManifest
     public static function parse(mixed $value): ?self
     {
         if (! is_array($value) || ($value['format'] ?? null) !== self::FORMAT
-            || ! is_array($value['files'] ?? null) || ! isset($value['files']['sitemap.xml'])) {
+            || ! is_array($value['files'] ?? null)) {
             return null;
         }
 
@@ -51,6 +51,12 @@ final readonly class PublicationManifest
         }
 
         return new self($files);
+    }
+
+    /** Whether readers can serve it: a build's provisional manifest lists only the child sitemaps assembled so far. */
+    public function isServable(): bool
+    {
+        return isset($this->files['sitemap.xml']);
     }
 
     /** @return array{format: int, files: array<string, array{chunks: int, size: int, hash: string}>} */

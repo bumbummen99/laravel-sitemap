@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Carbon;
+use RuntimeException;
 use SkyRaptor\LaravelSitemap\Services\SitemapChangeBatch;
 
 /**
@@ -17,6 +19,8 @@ class SitemapChange extends Model
 {
     // Claims run as short statements over bounded ID ranges, so writers never wait long on them.
     private const int CLAIM_RANGE = 10_000;
+
+    private const int INSERT_BATCH_SIZE = 1000;
 
     public $timestamps = false;
 
@@ -40,7 +44,9 @@ class SitemapChange extends Model
             }
         }
 
-        self::on($connection)->insert($rows);
+        foreach (array_chunk($rows, self::INSERT_BATCH_SIZE) as $batch) {
+            self::on($connection)->insert($batch);
+        }
     }
 
     public static function hasPending(): bool
@@ -72,9 +78,18 @@ class SitemapChange extends Model
         return self::claimedBatch() ?? self::claim();
     }
 
-    private static function claimedBatch(): ?SitemapChangeBatch
+    /** The batch a build claimed, so the build consumes exactly it when it publishes. */
+    public static function claimed(string $batch): SitemapChangeBatch
     {
-        $claimed = self::query()->toBase()->useWritePdo()->whereNotNull('batch')
+        return $batch === SitemapChangeBatch::NONE
+            ? SitemapChangeBatch::none()
+            : self::claimedBatch($batch) ?? throw new RuntimeException('The claimed sitemap changes were consumed by another build.');
+    }
+
+    private static function claimedBatch(?string $batch = null): ?SitemapChangeBatch
+    {
+        $claimed = self::query()->toBase()->useWritePdo()
+            ->when($batch === null, static fn (QueryBuilder $query): QueryBuilder => $query->whereNotNull('batch'), static fn (QueryBuilder $query): QueryBuilder => $query->where('batch', $batch))
             ->select('batch')->selectRaw('min(id) as first_id, max(id) as last_id')
             ->groupBy('batch')->first();
 

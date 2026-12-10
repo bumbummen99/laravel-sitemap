@@ -54,7 +54,8 @@ Read before executing:
 
 ## Examples
 
-- Call `SkyRaptor\LaravelSitemap\Services\SitemapChanges::record(['blog'])` inside a database transaction for a bulk change that bypasses model events.
+- Call `SkyRaptor\LaravelSitemap\Services\SitemapChanges::record(['blog'])` inside a database transaction for a bulk change that bypasses model events; prefer `SitemapChanges::recordKeys(['blog'], Post::class, $ids)` when the changed keys are known, so only their URLs are re-rendered.
+- Override `outdatedItemKeys(string $model, array $keys)` on an `EloquentSitemapEntry` to map changes of related models (e.g. a category) to the listed model keys they affect.
 - Use an `EloquentSitemapEntry` for per-record URLs such as published blog posts; keep its query filtered to records that should appear in the sitemap.
 
 ## Anti-patterns
