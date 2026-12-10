@@ -3,9 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Cache\Events\WritingKey;
-use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Database\Events\QueryExecuted;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Queue;
@@ -77,8 +75,7 @@ it('serves the last published sitemap while another build holds the lock', funct
     $setUrl('https://example.test/current');
     SitemapChanges::record(['callback']);
 
-    $store = Cache::store('sitemap')->getStore();
-    assert($store instanceof LockProvider);
+    $store = sitemapCacheStore();
     $lock = $store->lock(SitemapSnapshotCache::LOCK_KEY, SitemapSnapshotCache::LOCK_TTL_SECONDS);
     $lock->get();
 

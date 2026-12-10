@@ -8,7 +8,6 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Exceptions\Handler;
 use Illuminate\Queue\WorkerOptions;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\File;
@@ -226,12 +225,26 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
     $dueJobs = static fn (): bool => DB::table('jobs')->whereNull('reserved_at')->where('available_at', '<=', now()->getTimestamp())->exists();
 
     $exercised = [
-        'mid-build writes' => 0, 'mid-build reads' => 0, 'contended workers' => 0, 'stalled workers' => 0,
-        'crashes' => 0, 'racing restores' => 0, 'fresh checks' => 0,
+        'mid-build writes' => 0,
+        'mid-build reads' => 0,
+        'contended workers' => 0,
+        'stalled workers' => 0,
+        'crashes' => 0,
+        'racing restores' => 0,
+        'fresh checks' => 0,
     ];
     $inBuild = false;
     app()->instance(SimulatedPostsEntry::class, new SimulatedPostsEntry(function () use (
-        &$inBuild, &$exercised, &$servers, $random, $publish, $crawl, $where, $worker, $options, $dueJobs,
+        &$inBuild,
+        &$exercised,
+        &$servers,
+        $random,
+        $publish,
+        $crawl,
+        $where,
+        $worker,
+        $options,
+        $dueJobs,
     ): void {
         if ($inBuild) {
             return;
@@ -269,7 +282,7 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
             if ($random->getInt(1, 100) <= 5) {
                 // The worker stalls past its lock TTL; another one builds and publishes meanwhile.
                 $exercised['stalled workers']++;
-                Cache::store('sitemap')->lock(SitemapSnapshotCache::LOCK_KEY)->forceRelease();
+                sitemapCacheStore()->lock(SitemapSnapshotCache::LOCK_KEY)->forceRelease();
                 SitemapTestModel::query()->create(['published' => true]);
                 $this->assertTrue(app(SitemapGenerator::class)->tryGeneratePending(), 'A worker could not take over an expired lock'.$where());
             }
@@ -343,7 +356,7 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
         }
 
         if ($tick % 30 === 0) {
-            Cache::store('sitemap')->flush();
+            sitemapCacheStore()->flush();
             $raceNextRestore = true;
         }
 
@@ -383,7 +396,7 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
     $active = app(SitemapSnapshotCache::class)->activePublicationId();
     $publications = app(CachedPublications::class);
     expect($active)->not->toBeNull()
-        ->and(array_keys(Cache::store('sitemap')->get('sitemap:publications')))->toBe([$active?->value]);
+        ->and(array_keys(sitemapCacheStore()->get('sitemap:publications')))->toBe([$active?->value]);
     foreach (array_keys($staged) as $publicationId) {
         if ($publicationId !== $active?->value) {
             expect($publications->read(new PublicationId($publicationId)))->toBeNull();

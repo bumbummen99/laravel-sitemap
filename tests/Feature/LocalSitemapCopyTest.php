@@ -5,9 +5,7 @@ declare(strict_types=1);
 use Illuminate\Cache\Events\CacheHit;
 use Illuminate\Cache\Events\CacheMissed;
 use Illuminate\Cache\Events\WritingKey;
-use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Support\Facades\Bus;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
@@ -111,7 +109,7 @@ it('falls back to the cached payload when the local copy is missing', function (
 it('falls back to the cached payload when a local publication file disappears', function (): void {
     Bus::dispatchNow(new GenerateSitemap);
     $published = $this->get('/sitemap.xml')->assertOk()->getContent();
-    $publication = Cache::store('sitemap')->get(SitemapSnapshotCache::CACHE_KEY);
+    $publication = sitemapCacheStore()->get(SitemapSnapshotCache::CACHE_KEY);
     $localFile = $this->localSitemapPath.DIRECTORY_SEPARATOR.$publication.DIRECTORY_SEPARATOR.'sitemap.xml';
 
     File::delete($localFile);
@@ -156,12 +154,11 @@ it('rejects an invalid local copy configuration', function (array $localCopy): v
 
 it('never lets a cold read replace a newer publication', function (): void {
     Bus::dispatchNow(new GenerateSitemap);
-    Cache::store('sitemap')->flush();
+    sitemapCacheStore()->flush();
 
     $this->url = 'https://example.test/current';
     SitemapChanges::record([$this->entry->modificationPage()]);
-    $store = Cache::store('sitemap')->getStore();
-    assert($store instanceof LockProvider);
+    $store = sitemapCacheStore();
 
     // Publish a newer build between restoring the snapshot and switching the cache pointer.
     $published = false;
