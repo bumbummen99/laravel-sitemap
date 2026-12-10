@@ -19,6 +19,10 @@ use SkyRaptor\LaravelSitemap\Services\TemporarySitemapStream;
 use Spatie\Sitemap\Tags\Url;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
+beforeEach(function (): void {
+    config(['laravel-sitemap.cache_store' => 'array']);
+});
+
 function renderSitemapEntry(SitemapEntryContract $entry): SitemapFiles
 {
     if (! Schema::hasTable('sitemap_urls')) {
