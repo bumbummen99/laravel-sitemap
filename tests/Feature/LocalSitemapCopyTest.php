@@ -50,7 +50,8 @@ it('serves warm reads from the local copy with one small cache read and no datab
         DB::setDefaultConnection($connection);
     }
 
-    expect($reads)->toBe([SitemapSnapshotCache::CACHE_KEY, SitemapSnapshotCache::CACHE_KEY])
+    $pointerRead = [SitemapSnapshotCache::CACHE_KEY, SitemapSnapshotCache::CHANGE_KEY, SitemapSnapshotCache::REFLECTED_CHANGE_KEY];
+    expect($reads)->toBe([...$pointerRead, ...$pointerRead])
         ->and(File::directories($this->localSitemapPath))->toHaveCount(1);
 });
 

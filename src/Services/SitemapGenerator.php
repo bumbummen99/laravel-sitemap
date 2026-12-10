@@ -9,6 +9,8 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
 use LogicException;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
+use SkyRaptor\LaravelSitemap\Enums\GenerationAttempt;
+use SkyRaptor\LaravelSitemap\Jobs\RenderSitemapEntry;
 use SkyRaptor\LaravelSitemap\Models\PageModification;
 use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 use SkyRaptor\LaravelSitemap\Models\SitemapEntryResult;
@@ -30,7 +32,8 @@ class SitemapGenerator
     /**
      * Render stale entries, then commit and publish the sitemap.
      *
-     * @return SitemapFiles|null XML files, or null if another build published first.
+     * @return SitemapFiles|null XML files, or null if nothing new was published: another build
+     *                           published first, or no entry changed.
      *
      * @throws LockTimeoutException While another build is running.
      */
@@ -38,28 +41,91 @@ class SitemapGenerator
     {
         $connection = $this->connectionOutsideTransaction();
 
-        return $this->cache->generationLock()->block(1, fn (): ?SitemapFiles => $this->generateLocked($connection));
+        return $this->cache->generationLock()->block(1, function () use ($connection): ?SitemapFiles {
+            $changes = SitemapChange::capture();
+
+            return $this->build($connection, $changes, $this->plan($changes));
+        });
     }
 
     /**
-     * Generate pending work for a queued job without waiting for another build. Without pending
-     * work, republish the committed snapshot if an earlier attempt failed to activate it.
-     *
-     * @return bool False only when another process currently holds the generation lock.
+     * Build at most one batch of pending work for a queued job without waiting for another build.
+     * Several outdated entries are handed to parallel render jobs; the build runs once they are
+     * staged. Without pending work, republish the committed snapshot if an earlier attempt failed
+     * to activate it.
      */
-    public function tryGeneratePending(): bool
+    public function tryGeneratePending(): GenerationAttempt
     {
         $connection = $this->connectionOutsideTransaction();
 
-        return $this->cache->generationLock()->get(function () use ($connection): bool {
-            if (SitemapChange::hasPending() || $this->snapshots->publishedRevision() === null) {
-                $this->generateLocked($connection);
-            } else {
+        $attempt = $this->cache->generationLock()->get(function () use ($connection): GenerationAttempt {
+            if (! SitemapChange::hasPending() && $this->snapshots->publishedRevision() !== null) {
                 $this->cache->reconcileIfStale();
+
+                return GenerationAttempt::CaughtUp;
             }
 
-            return true;
+            $changes = SitemapChange::capture();
+            $plan = $this->plan($changes);
+
+            if (count($plan->outdated) > 1) {
+                foreach (array_keys($plan->outdated) as $entryKey) {
+                    RenderSitemapEntry::dispatch($entryKey, $plan->revision, $changes->capture(), $plan->fullVersion);
+                }
+
+                // A sync queue has rendered them already; otherwise the last render job queues the build.
+                $plan = $this->plan($changes);
+
+                if ($plan->outdated !== []) {
+                    return GenerationAttempt::Rendering;
+                }
+            }
+
+            $this->build($connection, $changes, $plan);
+
+            return $changes->isCapped() ? GenerationAttempt::Behind : GenerationAttempt::CaughtUp;
         });
+
+        return $attempt instanceof GenerationAttempt ? $attempt : GenerationAttempt::LockHeld;
+    }
+
+    /**
+     * Render one entry for the build of the given changes and stage the result, unless a build
+     * has published since. Runs without the generation lock, in parallel with other entries.
+     */
+    public function stageEntry(string $entryKey, ?int $revision, string $capture, int $fullVersion): void
+    {
+        $entry = $this->entriesByKey($this->sitemap->entries())[$entryKey] ?? null;
+
+        // A job queued before the last publication or a configuration change has nothing left to do.
+        if ($entry === null || $this->snapshots->publishedRevision() !== $revision) {
+            return;
+        }
+
+        $connection = $this->connectionOutsideTransaction();
+        $version = $this->sourceVersions([$entryKey => $entry])[$entryKey];
+        $rendered = [SitemapEntryResult::row($entryKey, $version, $this->renderer->renderEntry($entry))];
+
+        try {
+            $results = $this->snapshots->persistEntryData($connection, $rendered);
+            $staged = $connection->transaction(function () use ($connection, $revision, $capture, $fullVersion, $results): bool {
+                if (! $this->lockBuild($connection, $revision)) {
+                    return false;
+                }
+
+                $this->snapshots->stageCandidateResults($connection, $capture, $fullVersion, $results);
+
+                return true;
+            });
+        } catch (Throwable $exception) {
+            $this->snapshots->discardEntryData($connection, $rendered);
+
+            throw $exception;
+        }
+
+        if (! $staged) {
+            $this->snapshots->discardEntryData($connection, $rendered);
+        }
     }
 
     private function connectionOutsideTransaction(): Connection
@@ -83,25 +149,76 @@ class SitemapGenerator
         return $this->snapshots->publishedRevision($connection) === $revision;
     }
 
-    /** Compact the change log unless a build is running; a running build drains it instead. */
-    public function compactChanges(): void
+    /**
+     * Decide which entries the claimed changes outdate. Page versions count every committed
+     * change, claimed or not, so the build reflects all of them even when it claims only some.
+     * A result staged for these changes is always reused, even if its page changed again since:
+     * the next build renders it again, and re-rendering here could starve under constant writes.
+     */
+    private function plan(SitemapChangeBatch $changes): BuildPlan
     {
-        $this->cache->generationLock()->get(fn () => SitemapChange::compact($this->database->connection()));
-    }
-
-    /** Render stale entries, then commit and publish the sitemap while the generation lock is held. */
-    private function generateLocked(Connection $connection): ?SitemapFiles
-    {
-        // Capture changes before reading page versions: later ones stay pending for the next build.
-        $changes = SitemapChange::capture();
+        // Read before page versions: a change noted later marks this build's publication outdated.
+        $changeMarker = $this->cache->changeMarker();
         $revision = $this->snapshots->publishedRevision();
         $fullVersion = $this->snapshots->publishedFullVersion() + ($changes->full ? 1 : 0);
-        $options = SitemapRenderOptions::fromConfiguration();
         $entries = $this->entriesByKey($this->sitemap->entries());
         $renderAll = $changes->full || $revision === null;
-        $entryKeys = array_keys($entries);
-        $candidateResults = $this->snapshots->candidateResultsFor($changes->capture(), $fullVersion, $entryKeys);
-        $changedResults = $this->renderOutdatedEntries($entries, $renderAll, $candidateResults);
+        $versions = $this->sourceVersions($entries);
+        $storedVersions = $renderAll ? [] : SitemapEntryResult::sourceVersionsFor(array_keys($entries));
+        $candidates = [];
+
+        foreach ($this->snapshots->candidateResultsFor($changes->capture(), $fullVersion, array_keys($entries)) as $candidate) {
+            $candidates[$candidate['entry_key']] = $candidate;
+        }
+
+        $staged = [];
+        $outdated = [];
+        $current = true;
+
+        foreach ($versions as $entryKey => $version) {
+            if (isset($candidates[$entryKey])) {
+                $staged[] = $candidates[$entryKey];
+                $current = $current && $candidates[$entryKey]['source_version'] === $version;
+            } elseif (($storedVersions[$entryKey] ?? null) !== $version) {
+                $outdated[$entryKey] = $version;
+            }
+        }
+
+        return new BuildPlan(
+            $revision,
+            $fullVersion,
+            $renderAll,
+            SitemapRenderOptions::fromConfiguration(),
+            $entries,
+            $staged,
+            $outdated,
+            $changeMarker,
+            $current,
+        );
+    }
+
+    /**
+     * Render the plan's outdated entries, then commit and publish the sitemap while the generation
+     * lock is held. Claim the changes before planning, so later ones stay pending for the next build.
+     */
+    private function build(Connection $connection, SitemapChangeBatch $changes, BuildPlan $plan): ?SitemapFiles
+    {
+        $changedResults = $plan->staged;
+
+        foreach ($plan->outdated as $entryKey => $version) {
+            $changedResults[] = SitemapEntryResult::row($entryKey, $version, $this->renderer->renderEntry($plan->entries[$entryKey]));
+        }
+
+        if ($changedResults === [] && ! $plan->renderAll && $this->snapshots->publishes($plan->entryKeys(), $plan->options)) {
+            $this->consumeUnchanged($connection, $changes, $plan);
+
+            return null;
+        }
+
+        $revision = $plan->revision;
+        $fullVersion = $plan->fullVersion;
+        $entryKeys = $plan->entryKeys();
+        $options = $plan->options;
         $files = $this->renderer->assemble(
             SitemapEntryResult::renderedInOrder($entryKeys, $connection->getNameWithReadWriteType(), $changedResults),
             $options,
@@ -115,6 +232,7 @@ class SitemapGenerator
                     return false;
                 }
 
+                $this->snapshots->discardOtherCandidates($connection, $changes->capture());
                 $this->snapshots->stageCandidateResults($connection, $changes->capture(), $fullVersion, $changedResults);
 
                 return true;
@@ -154,7 +272,7 @@ class SitemapGenerator
                     throw new LogicException('The sitemap snapshot revision does not match the staged publication.');
                 }
 
-                // Consumes only the captured changes, so changes recorded meanwhile stay pending.
+                // Consumes only the claimed changes, so changes recorded meanwhile stay pending.
                 $changes->consume($connection);
                 $this->snapshots->discardCandidateResults($connection);
 
@@ -172,7 +290,41 @@ class SitemapGenerator
             return null;
         }
 
-        return $this->cache->publish($publicationId) ? $files : null;
+        if (! $this->cache->publish($publicationId)) {
+            return null;
+        }
+
+        if ($plan->reflectsChangeMarker()) {
+            $this->cache->reflectChanges($plan->changeMarker);
+        }
+
+        return $files;
+    }
+
+    /**
+     * The changes outdate no entry, e.g. the rest of a backlog an earlier build already reflected:
+     * consume them without republishing an identical sitemap.
+     */
+    private function consumeUnchanged(Connection $connection, SitemapChangeBatch $changes, BuildPlan $plan): void
+    {
+        $consumed = $connection->transaction(function () use ($connection, $changes, $plan): bool {
+            if (! $this->lockBuild($connection, $plan->revision)) {
+                return false;
+            }
+
+            $changes->consume($connection);
+            $this->snapshots->discardCandidateResults($connection);
+
+            return true;
+        });
+
+        if ($consumed) {
+            $this->cache->reconcileIfStale();
+
+            if ($plan->reflectsChangeMarker()) {
+                $this->cache->reflectChanges($plan->changeMarker);
+            }
+        }
     }
 
     /**
@@ -212,45 +364,6 @@ class SitemapGenerator
         }
 
         return $keyedEntries;
-    }
-
-    /**
-     * Render entries whose modification page changed since their stored result, or every entry when $renderAll.
-     *
-     * @param  array<string, SitemapEntry>  $entries
-     * @param  list<EntryResultRow>  $candidateResults
-     * @return list<EntryResultRow>
-     */
-    private function renderOutdatedEntries(array $entries, bool $renderAll, array $candidateResults): array
-    {
-        $currentVersions = $this->sourceVersions($entries);
-        $storedVersions = $renderAll ? [] : SitemapEntryResult::sourceVersionsFor(array_keys($entries));
-        $candidateResultsByKey = [];
-
-        foreach ($candidateResults as $candidate) {
-            $candidateResultsByKey[$candidate['entry_key']] = $candidate;
-        }
-
-        $results = [];
-
-        foreach ($entries as $entryKey => $entry) {
-            $version = $currentVersions[$entryKey];
-            $candidate = $candidateResultsByKey[$entryKey] ?? null;
-
-            if ($candidate !== null && $candidate['source_version'] === $version) {
-                $results[] = $candidate;
-
-                continue;
-            }
-
-            if (($storedVersions[$entryKey] ?? null) === $version) {
-                continue;
-            }
-
-            $results[] = SitemapEntryResult::row($entryKey, $version, $this->renderer->renderEntry($entry));
-        }
-
-        return $results;
     }
 
     /**

@@ -40,10 +40,15 @@ final readonly class SitemapCachePolicy
         return $seconds;
     }
 
-    /** Mark a published file cacheable; a matching conditional request becomes an empty 304. */
-    public function published(Response $response, string $hash, Request $request): Response
+    /**
+     * Mark a published file cacheable; a matching conditional request becomes an empty 304. While a
+     * newer publication is on its way, clients and CDNs must revalidate on every use instead.
+     */
+    public function published(Response $response, string $hash, Request $request, bool $updatePending = false): Response
     {
-        $response->setCache(['public' => true, ...$this->lifetimes]);
+        $response->setCache($updatePending
+            ? ['public' => true, 'no_cache' => true, 'stale_if_error' => $this->lifetimes['stale_if_error']]
+            : ['public' => true, ...$this->lifetimes]);
         $response->setEtag($hash);
         $notModified = $response->isNotModified($request);
 

@@ -13,6 +13,7 @@ use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 use SkyRaptor\LaravelSitemap\Services\PublishedFile;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 use SkyRaptor\LaravelSitemap\Services\SitemapReader;
+use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
@@ -22,6 +23,7 @@ class SitemapController
     public function __construct(
         private readonly SitemapReader $reader,
         private readonly SitemapGenerator $generator,
+        private readonly SitemapSnapshotCache $cache,
     ) {}
 
     public function __invoke(Request $request): Response
@@ -58,6 +60,7 @@ class SitemapController
             new StreamedResponse($file->stream->send(...), Response::HTTP_OK, ['Content-Type' => 'application/xml']),
             $file->stream->hash(),
             $request,
+            $file->updatePending,
         );
     }
 
@@ -71,7 +74,7 @@ class SitemapController
 
     /**
      * Serve the published sitemap; warm reads need no database. On a cache miss, also queue
-     * a rebuild if there is no sitemap yet or pending work.
+     * a rebuild if there is no sitemap yet or pending work, unless a build is already on its way.
      */
     private function publishedOrQueued(string $filename): ?PublishedFile
     {
@@ -83,11 +86,15 @@ class SitemapController
 
         $file = $this->reader->restored($filename);
 
-        if ($file === null || SitemapChange::hasPending()) {
+        if ($file !== null && ! SitemapChange::hasPending()) {
+            return $file;
+        }
+
+        if ($this->cache->requestBuild(GenerateSitemap::holdSeconds())) {
             GenerateSitemap::dispatch()->afterCommit();
         }
 
-        return $file;
+        return $file?->withUpdatePending(true);
     }
 
     /**
@@ -108,7 +115,9 @@ class SitemapController
 
         $files = $this->generator->tryGenerate();
 
-        return $files !== null ? PublishedFile::from($files, $filename) : $this->reader->published($filename);
+        return $files !== null
+            ? PublishedFile::from($files, $filename)
+            : $this->reader->published($filename)?->withUpdatePending(true);
     }
 
     /** @return array{pending: bool, revision: int|null}|null */

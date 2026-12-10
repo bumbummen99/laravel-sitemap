@@ -6,6 +6,9 @@ use Illuminate\Cache\Events\WritingKey;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Exceptions\Handler;
+use Illuminate\Queue\Events\JobExceptionOccurred;
+use Illuminate\Queue\Events\JobProcessed;
+use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Queue\WorkerOptions;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -14,7 +17,9 @@ use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 use Random\Engine\Mt19937;
 use Random\Randomizer;
+use SkyRaptor\LaravelSitemap\Enums\GenerationAttempt;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
+use SkyRaptor\LaravelSitemap\Jobs\RenderSitemapEntry;
 use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 use SkyRaptor\LaravelSitemap\Services\CachedPublications;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
@@ -221,10 +226,13 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
         return $urls;
     };
 
-    $waitingJobs = static fn (): int => DB::table('jobs')->whereNull('reserved_at')->count();
+    $waitingJobs = static fn (string $job): int => DB::table('jobs')->whereNull('reserved_at')
+        ->where('payload', 'like', '%'.class_basename($job).'%')->count();
     $assertNoPileUp = function () use ($waitingJobs, $where): void {
         // One unique follow-up plus, at most, a crashed attempt waiting for its retry.
-        $this->assertLessThanOrEqual(2, $waitingJobs(), 'Sitemap jobs piled up'.$where());
+        $this->assertLessThanOrEqual(2, $waitingJobs(GenerateSitemap::class), 'Sitemap jobs piled up'.$where());
+        // At most one render per entry for the current build, plus stale ones from before a publication.
+        $this->assertLessThanOrEqual(2 * count(config('laravel-sitemap.entries')), $waitingJobs(RenderSitemapEntry::class), 'Render jobs piled up'.$where());
     };
 
     $randomIds = static function (int $count) use ($random): array {
@@ -267,7 +275,7 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
 
             // Their dispatches collapse into the one unique build job.
             SitemapChanges::record($pages);
-            $change = static fn (string $page): array => ['page' => $page, 'full' => false, 'weight' => 1, 'changed_at' => $now->toDateTimeString()];
+            $change = static fn (string $page): array => ['page' => $page, 'full' => false, 'changed_at' => $now->toDateTimeString()];
             $changes = array_merge(...array_fill(0, $writes - 1, array_map($change, $pages)));
             foreach (array_chunk($changes, 500) as $rows) {
                 DB::table('sitemap_changes')->insert($rows);
@@ -310,11 +318,19 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
         'racing restores' => 0,
         'fresh checks' => 0,
         'traffic spikes' => 0,
-        'compacted backlogs' => 0,
+        'large backlogs' => 0,
     ];
     $served = ['reads' => 0, 'writes' => 0];
     $tickWrites = 0;
     $inBuild = false;
+    // Only the coordinator builds under the generation lock; parallel render jobs do not.
+    $runningJobs = [];
+    Event::listen(JobProcessing::class, function (JobProcessing $event) use (&$runningJobs): void {
+        $runningJobs[] = $event->job->resolveName();
+    });
+    Event::listen([JobProcessed::class, JobExceptionOccurred::class], function () use (&$runningJobs): void {
+        array_pop($runningJobs);
+    });
     app()->instance(SimulatedPostsEntry::class, new SimulatedPostsEntry(function () use (
         &$inBuild,
         &$exercised,
@@ -324,9 +340,6 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
         $publish,
         $crawl,
         $where,
-        $worker,
-        $options,
-        $dueJobs,
     ): void {
         if ($inBuild) {
             return;
@@ -352,22 +365,12 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
                 $crawl($random->getInt(0, count($servers) - 1));
             }
 
-            if ($random->getInt(1, 100) <= 15) {
-                // Another worker server takes the job queued by a new change and finds this build running.
-                $exercised['contended workers']++;
-                SitemapTestModel::query()->create(['published' => true]);
-                $this->travel(GenerateSitemap::debounceSeconds() + 1)->seconds();
-                $this->assertTrue($dueJobs(), 'A change queued no build'.$where());
-                $worker->runNextJob('database', 'default', $options);
-                $this->assertFalse(app(SitemapGenerator::class)->tryGeneratePending(), 'Two workers built at once'.$where());
-            }
-
             if ($random->getInt(1, 100) <= 5) {
                 // The worker stalls past its lock TTL; another one builds and publishes meanwhile.
                 $exercised['stalled workers']++;
                 sitemapCacheStore()->lock(SitemapSnapshotCache::LOCK_KEY)->forceRelease();
                 SitemapTestModel::query()->create(['published' => true]);
-                $this->assertTrue(app(SitemapGenerator::class)->tryGeneratePending(), 'A worker could not take over an expired lock'.$where());
+                $this->assertNotSame(GenerationAttempt::LockHeld, app(SitemapGenerator::class)->tryGeneratePending(), 'A worker could not take over an expired lock'.$where());
             }
         } finally {
             $inBuild = false;
@@ -377,12 +380,30 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
 
     $staged = [];
     $raceNextRestore = false;
-    Event::listen(WritingKey::class, function (WritingKey $event) use (&$staged, &$raceNextRestore, &$inBuild, &$exercised, $where): void {
+    Event::listen(WritingKey::class, function (WritingKey $event) use (&$staged, &$raceNextRestore, &$inBuild, &$exercised, &$runningJobs, $random, $where, $worker, $options, $dueJobs): void {
         if ($event->storeName !== 'sitemap' || preg_match('/\Asitemap:publication:(\d+-[a-f0-9]{32})\z/', $event->key, $matches) !== 1) {
             return;
         }
 
         $staged[$matches[1]] = true;
+
+        if (! $inBuild && end($runningJobs) === GenerateSitemap::class && $random->getInt(1, 100) <= 30) {
+            // Another worker server takes the job queued by a new change and finds this build publishing.
+            $exercised['contended workers']++;
+            $inBuild = true;
+
+            try {
+                SitemapTestModel::query()->create(['published' => true]);
+                $this->travel(GenerateSitemap::debounceSeconds() + 1)->seconds();
+                $this->assertTrue($dueJobs(), 'A change queued no build'.$where());
+                $worker->runNextJob('database', 'default', $options);
+                $this->assertSame(GenerationAttempt::LockHeld, app(SitemapGenerator::class)->tryGeneratePending(), 'Two workers built at once'.$where());
+            } finally {
+                $inBuild = false;
+            }
+
+            return;
+        }
 
         if ($raceNextRestore && ! $inBuild) {
             // A frontend is warming the cache from the snapshot it read; a worker publishes a newer one first.
@@ -392,15 +413,17 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
 
             try {
                 SitemapTestModel::query()->create(['published' => true]);
-                $this->assertTrue(app(SitemapGenerator::class)->tryGeneratePending(), 'A worker could not build during a restore'.$where());
+                $this->assertNotSame(GenerationAttempt::LockHeld, app(SitemapGenerator::class)->tryGeneratePending(), 'A worker could not build during a restore'.$where());
             } finally {
                 $inBuild = false;
             }
         }
     });
 
-    $runWorkers = function () use ($worker, $options, $dueJobs, $where): void {
-        for ($job = 0; $job < 20; $job++) {
+    // Each build cycle may fan out one render job per entry besides its coordinator and follow-up.
+    $jobsPerCycle = count(config('laravel-sitemap.entries')) + 2;
+    $runWorkers = function () use ($worker, $options, $dueJobs, $where, $jobsPerCycle): void {
+        for ($job = 0; $job < 20 * $jobsPerCycle; $job++) {
             if (! $dueJobs()) {
                 return;
             }
@@ -430,11 +453,11 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
         $this->travel(SimulatedTraffic::TICK_SECONDS)->seconds();
 
         if ($tick % 2 === 0) {
-            $this->artisan('sitemap:recover')->assertSuccessful();
-
-            if (DB::table('sitemap_changes')->where('weight', '>', 1)->exists()) {
-                $exercised['compacted backlogs']++;
+            if (DB::table('sitemap_changes')->count() > 10_000) {
+                $exercised['large backlogs']++;
             }
+
+            $this->artisan('sitemap:recover')->assertSuccessful();
         }
 
         if ($tick % 40 === 20) {

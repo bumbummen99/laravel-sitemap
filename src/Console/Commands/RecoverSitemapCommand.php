@@ -20,13 +20,6 @@ class RecoverSitemapCommand extends Command
 
     public function handle(SitemapSnapshotCache $snapshotCache, SitemapGenerator $generator): int
     {
-        try {
-            $generator->compactChanges();
-        } catch (Throwable $exception) {
-            // Compaction only keeps page-version reads cheap; recovery does not depend on it.
-            report($exception);
-        }
-
         $pending = SitemapChange::hasPending();
         $hasPublication = $snapshotCache->reconcile();
 

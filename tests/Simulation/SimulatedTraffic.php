@@ -27,7 +27,7 @@ final class SimulatedTraffic
         $users = (int) (getenv('SITEMAP_SIMULATION_USERS') ?: 1_000_000);
 
         if ($users < 1_000_000) {
-            throw new InvalidArgumentException('SITEMAP_SIMULATION_USERS must be at least 1,000,000: fewer users never build up a change backlog worth compacting.');
+            throw new InvalidArgumentException('SITEMAP_SIMULATION_USERS must be at least 1,000,000: fewer users never build up a large change backlog.');
         }
 
         return $users;

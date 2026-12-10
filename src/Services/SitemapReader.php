@@ -19,27 +19,27 @@ class SitemapReader
     /** Warm read: one small cache read, plus the payload when this server has not seen the publication yet. */
     public function cached(string $filename, ?int $expectedRevision = null): ?PublishedFile
     {
-        $publicationId = $this->cache->activePublicationId($expectedRevision);
+        $active = $this->cache->activePublication($expectedRevision);
 
-        if ($publicationId === null) {
+        if ($active === null) {
             return null;
         }
 
-        $file = $this->localCopy->read($publicationId, $filename);
+        $file = $this->localCopy->read($active->id, $filename);
 
         if ($file !== null) {
-            return $file;
+            return $file->withUpdatePending($active->updatePending);
         }
 
-        $files = $this->publications->read($publicationId, $filename);
+        $files = $this->publications->read($active->id, $filename);
 
         if ($files === null) {
             return null;
         }
 
-        $this->localCopy->install($publicationId, $files);
+        $this->localCopy->install($active->id, $files);
 
-        return PublishedFile::from($files, $filename);
+        return PublishedFile::from($files, $filename)->withUpdatePending($active->updatePending);
     }
 
     /** Cold read from the stored snapshot, or null before the first build. */

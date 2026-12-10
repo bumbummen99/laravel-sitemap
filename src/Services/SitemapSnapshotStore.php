@@ -150,17 +150,36 @@ class SitemapSnapshotStore
     }
 
     /**
-     * Persist rendered changes separately so a cache failure can retry without
-     * replacing the currently published entry results.
+     * Whether the published snapshot lists exactly these entries with these options.
+     *
+     * @param  list<string>  $entryKeys
+     */
+    public function publishes(array $entryKeys, SitemapRenderOptions $options): bool
+    {
+        $published = SitemapSnapshot::query()->useWritePdo()->find(SitemapSnapshot::ID);
+        $current = SitemapSnapshot::row($entryKeys, $options, 0, 0);
+
+        return $published !== null
+            && $published->entry_keys === $current['entry_keys']
+            && $published->render_options === $current['render_options'];
+    }
+
+    /** Remove staged results of other captures; they can never be reused. */
+    public function discardOtherCandidates(Connection $connection, string $capture): void
+    {
+        $connection->table('sitemap_entry_result_candidates')
+            ->where('capture', '!=', $capture)
+            ->delete();
+    }
+
+    /**
+     * Persist rendered changes separately so a cache failure can retry, and parallel render jobs
+     * can contribute, without replacing the currently published entry results.
      *
      * @param  list<StoredEntryResultRow>  $changedResults
      */
     public function stageCandidateResults(Connection $connection, string $capture, int $fullVersion, array $changedResults): void
     {
-        $connection->table('sitemap_entry_result_candidates')
-            ->where('capture', '!=', $capture)
-            ->delete();
-
         foreach (array_chunk($changedResults, self::RESULT_WRITE_BATCH_SIZE) as $batch) {
             $rows = array_map(
                 static fn (array $result): array => [

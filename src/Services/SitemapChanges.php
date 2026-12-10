@@ -46,7 +46,10 @@ class SitemapChanges
             SitemapChange::record($database->getName(), $pages, $full);
 
             if ($queued) {
-                $database->afterCommit(static fn () => GenerateSitemap::dispatch()->delay($delay));
+                $database->afterCommit(static function () use ($delay): void {
+                    app(SitemapSnapshotCache::class)->recordChange();
+                    GenerateSitemap::dispatch()->delay($delay);
+                });
             }
         });
     }

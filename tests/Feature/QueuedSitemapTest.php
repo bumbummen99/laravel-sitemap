@@ -3,9 +3,11 @@
 declare(strict_types=1);
 
 use Carbon\CarbonInterface;
+use Illuminate\Bus\UniqueLock;
 use Illuminate\Cache\Events\CacheHit;
 use Illuminate\Cache\Events\CacheMissed;
 use Illuminate\Cache\Events\WritingKey;
+use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Events\QueryExecuted;
@@ -24,16 +26,19 @@ use Illuminate\Support\Facades\View;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Entries\EloquentSitemapEntry;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
+use SkyRaptor\LaravelSitemap\Jobs\RenderSitemapEntry;
 use SkyRaptor\LaravelSitemap\Models\PageModification;
 use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 use SkyRaptor\LaravelSitemap\Services\CachedPublications;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Services\PublicationId;
 use SkyRaptor\LaravelSitemap\Services\RenderedEntry;
+use SkyRaptor\LaravelSitemap\Services\SitemapChangeBatch;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 use SkyRaptor\LaravelSitemap\Services\SitemapFiles;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
+use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotStore;
 use SkyRaptor\LaravelSitemap\Support\PageCache;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\CallbackSitemapEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapPostsEntry;
@@ -102,7 +107,7 @@ it('skips a queued build while another build is running', function (): void {
     expect($lock->get())->toBeTrue();
 
     $job = (new GenerateSitemap)->withFakeQueueInteractions();
-    $job->handle(app(SitemapGenerator::class));
+    $job->handle(app(SitemapGenerator::class), app(SitemapSnapshotCache::class));
 
     $job->assertNotReleased();
     Exceptions::assertNothingReported();
@@ -614,8 +619,10 @@ it('retries every entry after a full rebuild fails during assembly', function ()
     $this->artisan('sitemap:recover')->assertSuccessful();
     Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
 
+    // The entries rendered in parallel were staged before assembly failed, so the retry reuses them.
     expect(DB::table('sitemap_snapshots')->value('full_version'))->toBe(1)
-        ->and($renders)->toBe(3);
+        ->and($renders)->toBe(2)
+        ->and(DB::table('sitemap_entry_result_candidates')->exists())->toBeFalse();
 });
 
 it('serves the stored sitemap on a cold read when the cache rejects it', function (): void {
@@ -1320,8 +1327,11 @@ it('does not let a build with an expired lock overwrite a newer publication', fu
 
     expect($publication?->files['sitemap.xml'])
         ->toContain('https://example.test/current')
-        ->not->toContain('https://example.test/previous')
-        ->and(SitemapChange::hasPending())->toBeFalse();
+        ->not->toContain('https://example.test/previous');
+
+    // The overlapping build resumed the claimed batch; the change recorded meanwhile is next.
+    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->last());
+    expect(SitemapChange::hasPending())->toBeFalse();
 });
 
 it('rejects a stale build when another worker already completed the same request', function (): void {
@@ -1815,34 +1825,64 @@ function insertSitemapChanges(int $count, ?string $page, bool $full = false): vo
     }
 }
 
-it('does not delay a full rebuild behind a backlog of page changes', function (): void {
-    Queue::fake([GenerateSitemap::class]);
-    $url = 'https://example.test/previous';
+function useBacklogEntry(string &$url): void
+{
     $entry = new CallbackSitemapEntry(function () use (&$url): string {
         return $url;
     });
     app()->instance($entry::class, $entry);
     config(['laravel-sitemap.entries' => [$entry::class]]);
-    Bus::dispatchNow(new GenerateSitemap);
+}
 
-    insertSitemapChanges(10_001, 'other');
+it('drains a backlog larger than one build in bounded builds within one job', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $url = 'https://example.test/previous';
+    useBacklogEntry($url);
+    Bus::dispatchNow(new GenerateSitemap);
+    $revision = app(SitemapSnapshotStore::class)->publishedRevision();
+
+    insertSitemapChanges(SitemapChangeBatch::MAX_CHANGES + 1, 'other');
     $url = 'https://example.test/current';
     SitemapChanges::requestFullRebuild();
     Queue::fake([GenerateSitemap::class]);
+    $claims = 0;
+    DB::listen(static function (QueryExecuted $query) use (&$claims): void {
+        $claims += preg_match('/^update [`"]sitemap_changes[`"] set [`"]batch[`"]/', $query->sql);
+    });
 
     Bus::dispatchNow(new GenerateSitemap);
 
+    // Two builds: the first consumes the oldest changes, which outdate no entry, without
+    // republishing; the second takes the rest with the full rebuild and publishes once.
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/current', false);
-    expect(DB::table('sitemap_changes')->count())->toBe(1)
-        ->and(PageModification::versionFor('other'))->toBe(10_001);
-
-    // The job keeps building until the remaining backlog is consumed.
-    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
-    expect(SitemapChange::hasPending())->toBeFalse()
-        ->and(PageModification::versionFor('other'))->toBe(10_001);
+    expect(app(SitemapSnapshotStore::class)->publishedRevision())->toBe($revision + 1)
+        ->and($claims)->toBe(intdiv(SitemapChangeBatch::MAX_CHANGES, 10_000) + 1)
+        ->and(SitemapChange::hasPending())->toBeFalse()
+        ->and(PageModification::versionFor('other'))->toBe(SitemapChangeBatch::MAX_CHANGES + 1);
+    Queue::assertNothingPushed();
 });
 
-it('does not reuse staged entry results when a late change joins the same rebuild', function (): void {
+it('hands the rest of a backlog to a new job once its time budget is spent', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $url = 'https://example.test/previous';
+    useBacklogEntry($url);
+    Bus::dispatchNow(new GenerateSitemap);
+    $revision = app(SitemapSnapshotStore::class)->publishedRevision();
+
+    insertSitemapChanges(SitemapChangeBatch::MAX_CHANGES + 1, 'other');
+    Queue::fake([GenerateSitemap::class]);
+    $job = new GenerateSitemap;
+    $job->timeout = 0;
+
+    Bus::dispatchNow($job);
+
+    expect(app(SitemapSnapshotStore::class)->publishedRevision())->toBe($revision)
+        ->and(DB::table('sitemap_changes')->count())->toBe(1)
+        ->and(PageModification::versionFor('other'))->toBe(SitemapChangeBatch::MAX_CHANGES + 1);
+    Queue::assertPushed(GenerateSitemap::class, 1);
+});
+
+it('retries a failed build with the changes it claimed and leaves a late change for the next build', function (): void {
     Queue::fake([GenerateSitemap::class]);
     $url = 'https://example.test/previous';
     $entry = new CallbackSitemapEntry(function () use (&$url): string {
@@ -1867,7 +1907,7 @@ it('does not reuse staged entry results when a late change joins the same rebuil
     Event::forget(WritingKey::class);
     expect(DB::table('sitemap_entry_result_candidates')->exists())->toBeTrue();
 
-    // A slower transaction commits a lower ID, so the newest captured change is still the same.
+    // A slower transaction commits a lower ID after the failed build claimed its changes.
     $url = 'https://example.test/current';
     DB::table('sitemap_changes')->insert([
         'id' => $lateId,
@@ -1877,27 +1917,126 @@ it('does not reuse staged entry results when a late change joins the same rebuil
     ]);
     Bus::dispatchNow(new GenerateSitemap);
 
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/previous', false);
+    expect(DB::table('sitemap_changes')->pluck('id')->all())->toBe([$lateId]);
+
+    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->last());
+
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/current', false);
     expect(SitemapChange::hasPending())->toBeFalse();
 });
 
-it('compacts a backlog of changes during recovery without changing page versions', function (): void {
-    Queue::fake([GenerateSitemap::class]);
-    insertSitemapChanges(1_500, 'hot');
-    insertSitemapChanges(2, null, true);
-    $version = PageModification::versionFor('hot');
-    $lastModifiedAt = PageModification::lastModifiedAtFor('hot');
+it('renders several outdated entries in parallel jobs and publishes once all are staged', function (): void {
+    $renders = 0;
+    $entry = new CallbackSitemapEntry(function () use (&$renders): string {
+        $renders++;
 
-    $this->artisan('sitemap:recover')->assertSuccessful();
-
-    expect(DB::table('sitemap_changes')->count())->toBe(2)
-        ->and(PageModification::versionFor('hot'))->toBe($version)->toBe(1_500)
-        ->and(PageModification::lastModifiedAtFor('hot')?->equalTo($lastModifiedAt))->toBeTrue();
-    Queue::assertPushed(GenerateSitemap::class);
+        return 'https://example.test/entry';
+    });
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class, SitemapTestEntry::class]]);
+    Queue::fake([GenerateSitemap::class, RenderSitemapEntry::class]);
 
     Bus::dispatchNow(new GenerateSitemap);
+    Bus::dispatchNow(new GenerateSitemap);
 
-    expect(SitemapChange::hasPending())->toBeFalse()
-        ->and(PageModification::versionFor('hot'))->toBe(1_500)
-        ->and(PageModification::lastModifiedAtFor('hot')?->equalTo($lastModifiedAt))->toBeTrue();
+    // Nothing is published until the entries are staged, and asking again queues no duplicates.
+    expect(app(SitemapSnapshotStore::class)->publishedRevision())->toBeNull();
+    Queue::assertPushed(RenderSitemapEntry::class, 2);
+    Queue::assertNotPushed(GenerateSitemap::class);
+
+    Queue::pushed(RenderSitemapEntry::class)->each(fn (RenderSitemapEntry $job) => Bus::dispatchNow($job));
+    Queue::assertPushed(GenerateSitemap::class, 1);
+    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
+
+    $this->get('/sitemap.xml')->assertOk()
+        ->assertSee('https://example.test/entry', false)->assertSee('https://example.test/test', false);
+    expect($renders)->toBe(1)
+        ->and(app(SitemapSnapshotStore::class)->publishedRevision())->toBe(1)
+        ->and(DB::table('sitemap_entry_result_candidates')->exists())->toBeFalse();
+});
+
+it('discards a parallel render that a publication overtook', function (): void {
+    config(['laravel-sitemap.entries' => [SitemapTestEntry::class, SitemapPostsEntry::class]]);
+    Queue::fake([GenerateSitemap::class, RenderSitemapEntry::class]);
+    Bus::dispatchNow(new GenerateSitemap);
+    $stale = Queue::pushed(RenderSitemapEntry::class)->first();
+
+    app(SitemapGenerator::class)->generate();
+    Bus::dispatchNow($stale);
+
+    expect(DB::table('sitemap_entry_result_candidates')->exists())->toBeFalse()
+        ->and(DB::table('sitemap_entry_chunks')->whereNotIn('data_id', DB::table('sitemap_entry_results')->select('data_id'))->exists())->toBeFalse();
+});
+
+it('tells clients to revalidate while a recorded change is not yet published', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    Bus::dispatchNow(new GenerateSitemap);
+    $this->get('/sitemap.xml')->assertOk()->assertHeader('Cache-Control', 'max-age=60, public, stale-if-error=86400, stale-while-revalidate=60');
+
+    SitemapChanges::record(['test']);
+
+    $this->get('/sitemap.xml')->assertOk()->assertHeader('Cache-Control', 'no-cache, public, stale-if-error=86400');
+
+    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
+
+    $this->get('/sitemap.xml')->assertOk()->assertHeader('Cache-Control', 'max-age=60, public, stale-if-error=86400, stale-while-revalidate=60');
+});
+
+it('queues one build however often a missing sitemap is requested before or while it builds', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $requestsWhileBuilding = 0;
+    $entry = new CallbackSitemapEntry(function () use (&$requestsWhileBuilding): string {
+        foreach (range(1, 20) as $request) {
+            $this->get('/sitemap.xml')->assertStatus(503);
+            $requestsWhileBuilding++;
+        }
+
+        return 'https://example.test/page';
+    });
+    app()->instance($entry::class, $entry);
+    config(['laravel-sitemap.entries' => [$entry::class]]);
+
+    foreach (range(1, 20) as $request) {
+        $this->get('/sitemap.xml')->assertStatus(503);
+    }
+    $job = Queue::pushed(GenerateSitemap::class)->sole();
+
+    // A worker releases the job's uniqueness lock as it starts processing.
+    (new UniqueLock(app(Repository::class)))->release($job);
+    Bus::dispatchNow($job);
+
+    expect($requestsWhileBuilding)->toBe(20);
+    Queue::assertPushed(GenerateSitemap::class, 1);
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/page', false);
+});
+
+it('lets the next reader queue a build once a build finds nothing left to do', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $this->get('/sitemap.xml')->assertStatus(503);
+    $job = Queue::pushed(GenerateSitemap::class)->sole();
+    (new UniqueLock(app(Repository::class)))->release($job);
+    Bus::dispatchNow($job);
+
+    // A change no writer queued a build for, found by readers after the cached pointer was lost.
+    insertSitemapChanges(1, 'other');
+    sitemapCacheStore()->forget(SitemapSnapshotCache::CACHE_KEY);
+    Queue::fake([GenerateSitemap::class]);
+    $this->get('/sitemap.xml')->assertOk();
+    $this->get('/sitemap.xml')->assertOk();
+
+    Queue::assertPushed(GenerateSitemap::class, 1);
+});
+
+it('lets readers queue a build again once a build job fails for good', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    $this->get('/sitemap.xml')->assertStatus(503);
+    $job = Queue::pushed(GenerateSitemap::class)->sole();
+    (new UniqueLock(app(Repository::class)))->release($job);
+
+    $job->failed(new RuntimeException('Out of retries'));
+    Queue::fake([GenerateSitemap::class]);
+    $this->get('/sitemap.xml')->assertStatus(503);
+
+    Queue::assertPushed(GenerateSitemap::class, 1);
 });

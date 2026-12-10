@@ -4,27 +4,19 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Models;
 
-use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
-use RuntimeException;
 use SkyRaptor\LaravelSitemap\Services\SitemapChangeBatch;
 
 /**
  * Append-only log of recorded changes. Writers only insert, so concurrent transactions that
- * change the same page never contend on a shared row. Builds fold consumed rows into page versions.
+ * change the same page never contend on a shared row. Builds claim pending rows as a batch and
+ * fold it into page versions when they publish.
  */
 class SitemapChange extends Model
 {
-    private const int CAPTURE_LIMIT = 10_000;
-
-    // Compaction only starts once a backlog builds up, and handles a bounded amount per run.
-    private const int COMPACT_THRESHOLD = 1_000;
-
-    private const int COMPACT_WINDOWS = 20;
-
-    private const int DELETE_BATCH_SIZE = 500;
+    // Claims run as short statements over bounded ID ranges, so writers never wait long on them.
+    private const int CLAIM_RANGE = 10_000;
 
     public $timestamps = false;
 
@@ -60,107 +52,85 @@ class SitemapChange extends Model
     }
 
     /**
-     * The committed changes a build will consume. IDs are assigned before commit, so a change with
-     * a lower ID can still commit later; the build therefore consumes exactly these rows.
+     * The batch the next build consumes: the one a failed build claimed, so its retry reuses the
+     * staged results, or else the oldest committed changes, at most one build's worth. Hold the
+     * generation lock.
      */
     public static function capture(): SitemapChangeBatch
     {
-        $rows = self::pendingRows(self::query()->toBase());
+        return self::claimedBatch() ?? self::claim();
+    }
 
-        // A requested full rebuild must not wait behind a backlog of page changes.
-        if (count($rows) === self::CAPTURE_LIMIT) {
-            $rows = [...$rows, ...self::pendingRows(self::query()->toBase()->where('full', true)->where('id', '>', end($rows)['id']))];
+    private static function claimedBatch(): ?SitemapChangeBatch
+    {
+        $claimed = self::query()->toBase()->useWritePdo()->whereNotNull('batch')
+            ->select('batch')->selectRaw('min(id) as first_id, max(id) as last_id')
+            ->groupBy('batch')->first();
+
+        return $claimed === null ? null : self::aggregate((string) $claimed->batch, (int) $claimed->first_id, (int) $claimed->last_id);
+    }
+
+    /**
+     * IDs are assigned before commit, so a change with a lower ID can commit later. Claiming marks
+     * exactly the rows this build reads; a late commit stays unclaimed for the next build.
+     */
+    private static function claim(): SitemapChangeBatch
+    {
+        $batch = bin2hex(random_bytes(16));
+        $firstId = null;
+        $lastId = 0;
+        $claimed = 0;
+
+        while ($claimed < SitemapChangeBatch::MAX_CHANGES) {
+            // The next unclaimed rows by primary key, so every step claims a short, dense range.
+            $range = self::query()->toBase()->newQuery()->useWritePdo()
+                ->fromSub(
+                    self::query()->toBase()->select('id')->whereNull('batch')->where('id', '>', $lastId)
+                        ->orderBy('id')->limit(min(self::CLAIM_RANGE, SitemapChangeBatch::MAX_CHANGES - $claimed)),
+                    'pending',
+                )
+                ->selectRaw('min(id) as first_id, max(id) as last_id')
+                ->first();
+
+            if ($range?->first_id === null) {
+                break;
+            }
+
+            $claimed += self::query()->toBase()->whereNull('batch')
+                ->whereBetween('id', [(int) $range->first_id, (int) $range->last_id])
+                ->update(['batch' => $batch]);
+            $firstId ??= (int) $range->first_id;
+            $lastId = (int) $range->last_id;
         }
 
-        $ids = [];
-        $full = false;
+        return $firstId === null ? SitemapChangeBatch::none() : self::aggregate($batch, $firstId, $lastId);
+    }
+
+    /** Sum the batch per page in SQL, so memory grows with the pages changed, not the changes. */
+    private static function aggregate(string $batch, int $firstId, int $lastId): SitemapChangeBatch
+    {
+        $rows = self::query()->toBase()->useWritePdo()
+            ->whereBetween('id', [$firstId, $lastId])->where('batch', $batch)
+            ->select(['page', 'full'])->selectRaw('count(*) as changes, max(changed_at) as changed_at')
+            ->groupBy(['page', 'full'])->get();
+
+        $changes = 0;
+        $isFull = false;
         $pages = [];
 
         foreach ($rows as $row) {
-            $ids[] = $row['id'];
-            $full = $full || $row['full'];
+            $changes += (int) $row->changes;
+            $isFull = $isFull || (bool) $row->full;
 
-            if ($row['page'] !== null) {
-                $page = $row['page'];
+            if ($row->page !== null) {
+                $page = (string) $row->page;
                 $pages[$page] = [
-                    'count' => ($pages[$page]['count'] ?? 0) + $row['weight'],
-                    'changed_at' => max($pages[$page]['changed_at'] ?? $row['changed_at'], $row['changed_at']),
+                    'count' => ($pages[$page]['count'] ?? 0) + (int) $row->changes,
+                    'changed_at' => max($pages[$page]['changed_at'] ?? '', (string) $row->changed_at),
                 ];
             }
         }
 
-        return new SitemapChangeBatch($ids, $full, $pages);
-    }
-
-    /**
-     * Merge pending rows of the same page into one, so page-version reads stay cheap while builds
-     * are stalled. Versions are unchanged because rows carry their weight. Hold the generation
-     * lock: a build that captured merged rows would fail to consume them.
-     */
-    public static function compact(Connection $connection): void
-    {
-        if ($connection->table('sitemap_changes')->useWritePdo()->offset(self::COMPACT_THRESHOLD)->limit(1)->value('id') === null) {
-            return;
-        }
-
-        $after = 0;
-
-        for ($window = 0; $window < self::COMPACT_WINDOWS; $window++) {
-            $rows = self::pendingRows($connection->table('sitemap_changes')->where('id', '>', $after));
-            $groups = [];
-
-            foreach ($rows as $row) {
-                $groups[($row['full'] ? 'full:' : 'page:').$row['page']][] = $row;
-            }
-
-            foreach ($groups as $group) {
-                if (count($group) > 1) {
-                    $connection->transaction(static function () use ($connection, $group): void {
-                        $ids = array_column($group, 'id');
-                        $deleted = 0;
-
-                        foreach (array_chunk($ids, self::DELETE_BATCH_SIZE) as $batch) {
-                            $deleted += $connection->table('sitemap_changes')->whereIn('id', $batch)->delete();
-                        }
-
-                        if ($deleted !== count($ids)) {
-                            throw new RuntimeException('Recorded sitemap changes were consumed while compacting them.');
-                        }
-
-                        $connection->table('sitemap_changes')->insert([
-                            'page' => $group[0]['page'],
-                            'full' => $group[0]['full'],
-                            'weight' => array_sum(array_column($group, 'weight')),
-                            'changed_at' => max(array_column($group, 'changed_at')),
-                        ]);
-                    });
-                }
-            }
-
-            if (count($rows) < self::CAPTURE_LIMIT) {
-                return;
-            }
-
-            $after = end($rows)['id'];
-        }
-    }
-
-    /** @return list<array{id: int, page: string|null, full: bool, weight: int, changed_at: string}> */
-    private static function pendingRows(Builder $query): array
-    {
-        $rows = [];
-
-        foreach ($query->useWritePdo()->orderBy('id')->limit(self::CAPTURE_LIMIT)
-            ->get(['id', 'page', 'full', 'weight', 'changed_at']) as $row) {
-            $rows[] = [
-                'id' => (int) $row->id,
-                'page' => $row->page === null ? null : (string) $row->page,
-                'full' => (bool) $row->full,
-                'weight' => (int) $row->weight,
-                'changed_at' => (string) $row->changed_at,
-            ];
-        }
-
-        return $rows;
+        return SitemapChangeBatch::claimed($batch, $firstId, $lastId, $changes, $isFull, $pages);
     }
 }

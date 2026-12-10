@@ -22,6 +22,14 @@ class SitemapSnapshotCache
 
     public const string RESTORE_LOCK_KEY = 'sitemap:restore';
 
+    /** Rewritten after every committed change; a publication remembers the value its build saw. */
+    public const string CHANGE_KEY = 'sitemap:changed';
+
+    public const string REFLECTED_CHANGE_KEY = 'sitemap:reflected';
+
+    /** Held from a reader's build request until a build job finds nothing left to do. */
+    public const string BUILD_REQUEST_KEY = 'sitemap:build-requested';
+
     public const int LOCK_TTL_SECONDS = SitemapCacheStore::LOCK_TTL_SECONDS;
 
     private const int RESTORE_LOCK_WAIT_SECONDS = 5;
@@ -35,16 +43,70 @@ class SitemapSnapshotCache
     /** The active publication named by the cache pointer, or null on a cache miss. */
     public function activePublicationId(?int $expectedRevision = null): ?PublicationId
     {
-        $value = $this->store->repository()->get(self::CACHE_KEY);
-        $publicationId = PublicationId::parse($value);
+        return $this->activePublication($expectedRevision)?->id;
+    }
 
-        if ($value !== null && $publicationId === null) {
+    /** The active publication and whether a change it does not reflect was recorded, in one cache read. */
+    public function activePublication(?int $expectedRevision = null): ?ActivePublication
+    {
+        $values = $this->store->repository()->many([self::CACHE_KEY, self::CHANGE_KEY, self::REFLECTED_CHANGE_KEY]);
+        $publicationId = PublicationId::parse($values[self::CACHE_KEY]);
+
+        if ($values[self::CACHE_KEY] !== null && $publicationId === null) {
             Log::warning('Ignoring an invalid cached sitemap publication.');
         }
 
         return $publicationId !== null && ($expectedRevision === null || $publicationId->revision === $expectedRevision)
-            ? $publicationId
+            ? new ActivePublication($publicationId, $values[self::CHANGE_KEY] !== $values[self::REFLECTED_CHANGE_KEY])
             : null;
+    }
+
+    /**
+     * Note a committed change, so readers tell clients a newer sitemap is on its way. A blind write:
+     * writers never read or lock a shared value. Failing to note it only delays clients until max_age.
+     */
+    public function recordChange(): void
+    {
+        try {
+            $this->store->repository()->forever(self::CHANGE_KEY, bin2hex(random_bytes(16)));
+        } catch (Throwable $exception) {
+            report($exception);
+        }
+    }
+
+    /**
+     * Whether a reader should queue a build: only the first reader until a build job settles the
+     * request, so readers never queue more builds while one is queued, retried or running.
+     */
+    public function requestBuild(int $seconds): bool
+    {
+        return $this->store->repository()->add(self::BUILD_REQUEST_KEY, true, $seconds);
+    }
+
+    /** A build job found nothing left to do, so the next reader that needs a build may queue one. */
+    public function settleBuildRequest(): void
+    {
+        $this->store->repository()->forget(self::BUILD_REQUEST_KEY);
+    }
+
+    /** The last noted change; a build reads it before reading page versions. */
+    public function changeMarker(): ?string
+    {
+        $marker = $this->store->repository()->getStore()->get(self::CHANGE_KEY);
+
+        return is_string($marker) ? $marker : null;
+    }
+
+    /** Mark the active publication as reflecting every change noted up to the given marker. */
+    public function reflectChanges(?string $marker): void
+    {
+        try {
+            $marker === null
+                ? $this->store->repository()->forget(self::REFLECTED_CHANGE_KEY)
+                : $this->store->repository()->forever(self::REFLECTED_CHANGE_KEY, $marker);
+        } catch (Throwable $exception) {
+            report($exception);
+        }
     }
 
     public function cached(?int $expectedRevision = null): ?SitemapPublication

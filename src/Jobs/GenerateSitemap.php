@@ -8,8 +8,11 @@ use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use LogicException;
+use SkyRaptor\LaravelSitemap\Enums\GenerationAttempt;
 use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
+use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
+use Throwable;
 
 class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
 {
@@ -31,20 +34,46 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
             : throw new LogicException('The sitemap debounce must be a non-negative number of seconds.');
     }
 
-    /** The uniqueness lock must outlive the debounce delay, or every save would queue a build. */
-    public function uniqueFor(): int
+    /**
+     * How long a queued build holds off duplicates. It must outlive the debounce delay, or every
+     * save would queue a build. A reader's build request uses it too: builds settle that request
+     * sooner, and expiry only covers a lost worker by letting one more reader queue a build.
+     */
+    public static function holdSeconds(): int
     {
         return 300 + self::debounceSeconds();
     }
 
-    public function handle(SitemapGenerator $generator): void
+    public function uniqueFor(): int
     {
-        if (! $generator->tryGeneratePending()) {
+        return self::holdSeconds();
+    }
+
+    public function handle(SitemapGenerator $generator, SitemapSnapshotCache $cache): void
+    {
+        // A backlog drains in bounded builds back to back; half the timeout leaves room for the last one.
+        $deadline = microtime(true) + $this->timeout / 2;
+
+        do {
+            $attempt = $generator->tryGeneratePending();
+        } while ($attempt === GenerationAttempt::Behind && microtime(true) < $deadline);
+
+        if ($attempt->continuesElsewhere()) {
             return;
         }
 
         if (SitemapChange::hasPending()) {
             self::dispatch();
+
+            return;
         }
+
+        $cache->settleBuildRequest();
+    }
+
+    /** Out of retries: let the next reader queue a fresh build instead of waiting for expiry. */
+    public function failed(?Throwable $exception): void
+    {
+        app(SitemapSnapshotCache::class)->settleBuildRequest();
     }
 }

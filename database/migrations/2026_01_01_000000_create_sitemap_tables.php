@@ -24,11 +24,11 @@ return new class extends Migration
             $table->id();
             $table->string('page')->nullable();
             $table->boolean('full')->default(false);
-            // How many recorded changes this row stands for once compacted.
-            $table->unsignedBigInteger('weight')->default(1);
             $table->timestamp('changed_at');
-            $table->index('page');
-            $table->index(['full', 'id']);
+            // The build that claimed this change, or null while it waits for the next build.
+            $table->char('batch', 32)->nullable();
+            // Covers page version and last modification reads.
+            $table->index(['page', 'changed_at']);
         });
 
         Schema::create('sitemap_entry_results', function (Blueprint $table): void {

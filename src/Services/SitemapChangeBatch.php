@@ -8,44 +8,65 @@ use Illuminate\Database\Connection;
 use RuntimeException;
 use SkyRaptor\LaravelSitemap\Models\PageModification;
 
-/** @internal The recorded changes one build captured before reading page versions. */
+/** @internal The recorded changes one build claimed before reading page versions. */
 final readonly class SitemapChangeBatch
 {
-    private const int DELETE_BATCH_SIZE = 500;
+    /** Bounds the work, memory and duration of one build; a larger backlog spans several builds. */
+    public const int MAX_CHANGES = 50_000;
 
-    /**
-     * @param  list<int>  $ids
-     * @param  array<string, array{count: int, changed_at: string}>  $pages
-     */
-    public function __construct(
-        public array $ids,
+    private const string NONE = 'none';
+
+    /** @param array<string, array{count: int, changed_at: string}> $pages */
+    private function __construct(
+        private string $batch,
+        private int $firstId,
+        private int $lastId,
+        private int $changes,
         public bool $full,
         public array $pages,
     ) {}
 
-    /**
-     * Identifies exactly the captured rows, so a retried build reuses staged entry results only
-     * when it consumes the same changes. A late commit with a lower ID changes the identity.
-     */
+    public static function none(): self
+    {
+        return new self(self::NONE, 0, 0, 0, false, []);
+    }
+
+    /** @param array<string, array{count: int, changed_at: string}> $pages */
+    public static function claimed(string $batch, int $firstId, int $lastId, int $changes, bool $full, array $pages): self
+    {
+        return new self($batch, $firstId, $lastId, $changes, $full, $pages);
+    }
+
+    /** Whether this batch took as many changes as one build may, so more are probably waiting. */
+    public function isCapped(): bool
+    {
+        return $this->changes >= self::MAX_CHANGES;
+    }
+
+    /** Identifies the claimed rows, so a retried build reuses staged entry results only for them. */
     public function capture(): string
     {
-        return hash('xxh128', implode(',', $this->ids));
+        return $this->batch;
     }
 
     /**
-     * Fold the captured rows into the page versions and remove them, within the caller's
+     * Fold the claimed rows into the page versions and remove them, within the caller's
      * publication transaction. Page versions are unchanged because they count both.
      */
     public function consume(Connection $connection): void
     {
-        PageModification::fold($connection, $this->pages);
-        $deleted = 0;
-
-        foreach (array_chunk($this->ids, self::DELETE_BATCH_SIZE) as $batch) {
-            $deleted += $connection->table('sitemap_changes')->whereIn('id', $batch)->delete();
+        if ($this->changes === 0) {
+            return;
         }
 
-        if ($deleted !== count($this->ids)) {
+        PageModification::fold($connection, $this->pages);
+
+        $deleted = $connection->table('sitemap_changes')
+            ->whereBetween('id', [$this->firstId, $this->lastId])
+            ->where('batch', $this->batch)
+            ->delete();
+
+        if ($deleted !== $this->changes) {
             throw new RuntimeException('Recorded sitemap changes were consumed by another build.');
         }
     }
