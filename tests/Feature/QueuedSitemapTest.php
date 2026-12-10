@@ -29,6 +29,7 @@ use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 use SkyRaptor\LaravelSitemap\Services\CachedPublications;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Services\PublicationId;
+use SkyRaptor\LaravelSitemap\Services\RenderedEntry;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 use SkyRaptor\LaravelSitemap\Services\SitemapFiles;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
@@ -1139,6 +1140,26 @@ it('writes entry data before locking the rebuild row that tracked writes update'
         ->and(max($chunkWrites))->toBeLessThan(min($rebuildLocks));
 });
 
+it('stores empty entries without chunks and sweeps chunks a killed build never staged', function (): void {
+    Queue::fake([GenerateSitemap::class]);
+    config(['laravel-sitemap.entries' => [SitemapTestEntry::class, SitemapPostsEntry::class]]);
+
+    Bus::dispatchNow(new GenerateSitemap);
+    RenderedEntry::fromFragments(null, ['https://example.test/killed' => '<url/>'])->persist(DB::connection());
+    $emptyEntry = DB::table('sitemap_entry_results')->where('entry_key', hash('sha256', SitemapPostsEntry::class))->first();
+
+    expect($emptyEntry->data_chunks)->toEqual(0)
+        ->and(DB::table('sitemap_entry_chunks')->where('data_id', $emptyEntry->data_id)->exists())->toBeFalse();
+
+    SitemapTestModel::query()->create();
+    Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
+    Cache::store('sitemap')->flush();
+
+    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/blog/1', false);
+    expect(DB::table('sitemap_entry_chunks')->distinct()->orderBy('data_id')->pluck('data_id')->all())
+        ->toBe(DB::table('sitemap_entry_results')->where('data_chunks', '>', 0)->orderBy('data_id')->pluck('data_id')->all());
+});
+
 it('removes cache publications that a killed build staged but never activated', function (): void {
     Queue::fake([GenerateSitemap::class]);
     $cache = app(SitemapSnapshotCache::class);
@@ -1323,8 +1344,8 @@ it('rejects a stale build when another worker already completed the same request
     SitemapChanges::requestFullRebuild();
 
     expect($generator->generate())->toBeNull()
-        ->and(DB::table('sitemap_entry_chunks')->distinct()->pluck('entry_id')->all())
-        ->toBe([explode(':', (string) DB::table('sitemap_entry_results')->value('url_data'))[1]]);
+        ->and(DB::table('sitemap_entry_chunks')->distinct()->pluck('data_id')->all())
+        ->toBe([DB::table('sitemap_entry_results')->value('data_id')]);
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/winner', false)
         ->assertDontSee('https://example.test/stale', false);
 
@@ -1618,7 +1639,7 @@ it('cleans up partial cache staging while retaining durable candidates for retry
     Bus::dispatchNow(new GenerateSitemap);
     $cache = Cache::store('sitemap');
     $previous = $cache->get(SitemapSnapshotCache::CACHE_KEY);
-    $oldEntryId = explode(':', DB::table('sitemap_entry_results')->value('url_data'))[1];
+    $oldEntryId = DB::table('sitemap_entry_results')->value('data_id');
     $url = 'https://example.test/recorded/'.str_repeat('x', 700_000);
     SitemapChanges::record([$entry->modificationPage()]);
     $written = [];
@@ -1641,13 +1662,13 @@ it('cleans up partial cache staging while retaining durable candidates for retry
     expect($cache->get(SitemapSnapshotCache::CACHE_KEY))->toBe($previous)
         ->and($cache->get($written[0]))->toBeNull()
         ->and(DB::table('sitemap_snapshots')->value('revision'))->toBe(1)
-        ->and(DB::table('sitemap_entry_chunks')->where('entry_id', $oldEntryId)->exists())->toBeTrue();
+        ->and(DB::table('sitemap_entry_chunks')->where('data_id', $oldEntryId)->exists())->toBeTrue();
     $url = 'https://example.test/unrecorded';
     Bus::dispatchNow(new GenerateSitemap);
 
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/recorded/', false)->assertDontSee($url, false);
     expect($renders)->toBe(2)
-        ->and(DB::table('sitemap_entry_chunks')->where('entry_id', $oldEntryId)->exists())->toBeFalse()
+        ->and(DB::table('sitemap_entry_chunks')->where('data_id', $oldEntryId)->exists())->toBeFalse()
         ->and(DB::table('sitemap_entry_result_candidates')->count())->toBe(0);
 });
 

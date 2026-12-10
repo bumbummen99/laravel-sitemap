@@ -7,6 +7,7 @@ namespace SkyRaptor\LaravelSitemap\Models;
 use Illuminate\Database\Eloquent\Model;
 use RuntimeException;
 use SkyRaptor\LaravelSitemap\Services\RenderedEntry;
+use SkyRaptor\LaravelSitemap\Services\StoredEntry;
 
 /**
  * The stored rendering of one configured entry, and the page revision it was rendered from.
@@ -14,9 +15,12 @@ use SkyRaptor\LaravelSitemap\Services\RenderedEntry;
  * @property string $entry_key
  * @property int $source_version
  * @property string|null $last_modified_at
- * @property string $url_data
+ * @property string $data_id
+ * @property int $data_chunks
+ * @property string $data_hash
  *
- * @phpstan-type EntryResultRow array{entry_key: string, source_version: int, last_modified_at: string|null, url_data: string|RenderedEntry}
+ * @phpstan-type EntryResultRow array{entry_key: string, source_version: int, last_modified_at: string|null, data: RenderedEntry|StoredEntry}
+ * @phpstan-type StoredEntryResultRow array{entry_key: string, source_version: int, last_modified_at: string|null, data: StoredEntry}
  */
 class SitemapEntryResult extends Model
 {
@@ -32,7 +36,7 @@ class SitemapEntryResult extends Model
 
     public $timestamps = false;
 
-    protected $casts = ['source_version' => 'integer'];
+    protected $casts = ['source_version' => 'integer', 'data_chunks' => 'integer'];
 
     /** @return EntryResultRow */
     public static function row(string $entryKey, int $sourceVersion, RenderedEntry $entry): array
@@ -69,15 +73,13 @@ class SitemapEntryResult extends Model
         $changedEntries = [];
 
         foreach ($changedResults as $result) {
-            $changedEntries[$result['entry_key']] = $result['url_data'] instanceof RenderedEntry ? $result['url_data'] : RenderedEntry::fromStorage(
-                $result['last_modified_at'],
-                $result['url_data'],
-                $connection,
-            );
+            $changedEntries[$result['entry_key']] = $result['data'] instanceof RenderedEntry
+                ? $result['data']
+                : RenderedEntry::fromStorage($result['last_modified_at'], $result['data'], $connection);
         }
 
         $unchangedKeys = array_values(array_diff($entryKeys, array_keys($changedEntries)));
-        $resultsByKey = self::loadByEntryKey($unchangedKeys, $connection, ['entry_key', 'last_modified_at', 'url_data']);
+        $resultsByKey = self::loadByEntryKey($unchangedKeys, $connection, ['entry_key', 'last_modified_at', 'data_id', 'data_chunks', 'data_hash']);
         $entries = [];
 
         foreach ($entryKeys as $entryKey) {
@@ -90,7 +92,11 @@ class SitemapEntryResult extends Model
             $result = $resultsByKey[$entryKey] ?? throw new RuntimeException(
                 "The sitemap snapshot references missing entry {$entryKey}.",
             );
-            $entries[] = RenderedEntry::fromStorage($result->last_modified_at, $result->url_data, $connection);
+            $entries[] = RenderedEntry::fromStorage(
+                $result->last_modified_at,
+                StoredEntry::fromColumns($result->data_id, $result->data_chunks, $result->data_hash),
+                $connection,
+            );
         }
 
         return $entries;

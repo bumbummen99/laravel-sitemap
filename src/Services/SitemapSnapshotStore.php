@@ -11,7 +11,10 @@ use LogicException;
 use SkyRaptor\LaravelSitemap\Models\SitemapEntryResult;
 use SkyRaptor\LaravelSitemap\Models\SitemapSnapshot;
 
-/** @phpstan-import-type EntryResultRow from SitemapEntryResult */
+/**
+ * @phpstan-import-type EntryResultRow from SitemapEntryResult
+ * @phpstan-import-type StoredEntryResultRow from SitemapEntryResult
+ */
 class SitemapSnapshotStore
 {
     private const int RESULT_WRITE_BATCH_SIZE = 50;
@@ -85,7 +88,7 @@ class SitemapSnapshotStore
      * Load staged results that belong to this exact set of captured changes.
      *
      * @param  list<string>  $entryKeys
-     * @return list<EntryResultRow>
+     * @return list<StoredEntryResultRow>
      */
     public function candidateResultsFor(string $capture, int $fullVersion, array $entryKeys): array
     {
@@ -98,12 +101,12 @@ class SitemapSnapshotStore
                 ->where('capture', $capture)
                 ->where('full_version', $fullVersion)
                 ->whereIn('entry_key', $batch)
-                ->get(['entry_key', 'source_version', 'last_modified_at', 'url_data']) as $result) {
+                ->get(['entry_key', 'source_version', 'last_modified_at', 'data_id', 'data_chunks', 'data_hash']) as $result) {
                 $results[] = [
                     'entry_key' => $result->entry_key,
                     'source_version' => (int) $result->source_version,
                     'last_modified_at' => $result->last_modified_at,
-                    'url_data' => $result->url_data,
+                    'data' => StoredEntry::fromColumns($result->data_id, $result->data_chunks, $result->data_hash),
                 ];
             }
         }
@@ -116,17 +119,17 @@ class SitemapSnapshotStore
      * wait for chunk writes. A build that cannot stage them discards them with discardEntryData().
      *
      * @param  list<EntryResultRow>  $changedResults
-     * @return list<array{entry_key: string, source_version: int, last_modified_at: string|null, url_data: string}>
+     * @return list<StoredEntryResultRow>
      */
     public function persistEntryData(Connection $connection, array $changedResults): array
     {
         return array_map(static function (array $result) use ($connection): array {
-            $entry = $result['url_data'];
+            $entry = $result['data'];
 
             return [
                 ...$result,
-                'url_data' => $entry instanceof RenderedEntry
-                    ? $connection->transaction(static fn (): string => $entry->persist($connection))
+                'data' => $entry instanceof RenderedEntry
+                    ? $connection->transaction(static fn (): StoredEntry => $entry->persist($connection))
                     : $entry,
             ];
         }, $changedResults);
@@ -140,8 +143,8 @@ class SitemapSnapshotStore
     public function discardEntryData(Connection $connection, array $changedResults): void
     {
         foreach ($changedResults as $result) {
-            if ($result['url_data'] instanceof RenderedEntry) {
-                $result['url_data']->discard($connection);
+            if ($result['data'] instanceof RenderedEntry) {
+                $result['data']->discard($connection);
             }
         }
     }
@@ -150,7 +153,7 @@ class SitemapSnapshotStore
      * Persist rendered changes separately so a cache failure can retry without
      * replacing the currently published entry results.
      *
-     * @param  list<array{entry_key: string, source_version: int, last_modified_at: string|null, url_data: string}>  $changedResults
+     * @param  list<StoredEntryResultRow>  $changedResults
      */
     public function stageCandidateResults(Connection $connection, string $capture, int $fullVersion, array $changedResults): void
     {
@@ -163,7 +166,7 @@ class SitemapSnapshotStore
                 static fn (array $result): array => [
                     'capture' => $capture,
                     'full_version' => $fullVersion,
-                    ...$result,
+                    ...self::columns($result),
                 ],
                 $batch,
             );
@@ -171,7 +174,7 @@ class SitemapSnapshotStore
             $connection->table('sitemap_entry_result_candidates')->upsert(
                 $rows,
                 ['capture', 'entry_key'],
-                ['full_version', 'source_version', 'last_modified_at', 'url_data'],
+                ['full_version', 'source_version', 'last_modified_at', 'data_id', 'data_chunks', 'data_hash'],
             );
         }
     }
@@ -180,7 +183,7 @@ class SitemapSnapshotStore
      * Store the new manifest and changed entries within the caller's publication transaction.
      *
      * @param  list<string>  $entryKeys
-     * @param  list<EntryResultRow>  $changedResults
+     * @param  list<StoredEntryResultRow>  $changedResults
      * @return int The committed snapshot revision.
      */
     public function commitBuild(
@@ -196,9 +199,9 @@ class SitemapSnapshotStore
 
         foreach (array_chunk($changedResults, self::RESULT_WRITE_BATCH_SIZE) as $batch) {
             $connection->table('sitemap_entry_results')->upsert(
-                $batch,
+                array_map(self::columns(...), $batch),
                 ['entry_key'],
-                ['source_version', 'last_modified_at', 'url_data'],
+                ['source_version', 'last_modified_at', 'data_id', 'data_chunks', 'data_hash'],
             );
         }
 
@@ -215,23 +218,30 @@ class SitemapSnapshotStore
         return $revision;
     }
 
-    /** Builds publish one at a time, so no staged result outlives a committed build. */
+    /**
+     * Remove staged results and every chunk the committed results do not reference. A commit makes
+     * every other build stale, so chunks persisted by killed or concurrent builds are garbage too.
+     */
     public function discardCandidateResults(Connection $connection): void
     {
         $connection->table('sitemap_entry_result_candidates')->delete();
+        $connection->table('sitemap_entry_chunks')
+            ->whereNotIn('data_id', $connection->table('sitemap_entry_results')->select('data_id'))
+            ->delete();
+    }
 
-        $referenced = [];
-        foreach (['sitemap_entry_results', 'sitemap_entry_result_candidates'] as $table) {
-            foreach ($connection->table($table)->where('url_data', 'like', 'chunks:%')->pluck('url_data') as $data) {
-                $referenced[explode(':', $data)[1]] = true;
-            }
-        }
-
-        foreach ($connection->table('sitemap_entry_chunks')->select('entry_id')->distinct()->pluck('entry_id') as $id) {
-            if (! isset($referenced[$id])) {
-                $connection->table('sitemap_entry_chunks')->where('entry_id', $id)->delete();
-            }
-        }
+    /**
+     * @param  StoredEntryResultRow  $result
+     * @return array{entry_key: string, source_version: int, last_modified_at: string|null, data_id: string, data_chunks: int, data_hash: string}
+     */
+    private static function columns(array $result): array
+    {
+        return [
+            'entry_key' => $result['entry_key'],
+            'source_version' => $result['source_version'],
+            'last_modified_at' => $result['last_modified_at'],
+            ...$result['data']->columns(),
+        ];
     }
 
     private function lockSnapshot(Connection $connection): ?SitemapSnapshot

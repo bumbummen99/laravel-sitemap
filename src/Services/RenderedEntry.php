@@ -32,7 +32,7 @@ final readonly class RenderedEntry
         return new self($lastModifiedAt, $stream, bin2hex(random_bytes(16)));
     }
 
-    public static function fromStorage(?string $lastModifiedAt, string $urlData, ?string $connection = null): self
+    public static function fromStorage(?string $lastModifiedAt, StoredEntry $stored, ?string $connection = null): self
     {
         $date = $lastModifiedAt === null ? null : CarbonImmutable::createFromFormat(DATE_ATOM, $lastModifiedAt);
 
@@ -40,33 +40,23 @@ final readonly class RenderedEntry
             throw new RuntimeException('A stored sitemap entry has an invalid date.');
         }
 
-        $manifest = explode(':', $urlData);
-
-        if (count($manifest) !== 4 || $manifest[0] !== 'chunks'
-            || ! ctype_digit($manifest[2]) || (int) $manifest[2] < 1
-            || preg_match('/\A[a-f0-9]{32}\z/', $manifest[1]) !== 1
-            || preg_match('/\A[a-f0-9]{32}\z/', $manifest[3]) !== 1) {
-            throw new RuntimeException('A stored sitemap entry has an invalid chunk manifest.');
-        }
-        [, $id, $count, $hash] = $manifest;
         $stream = new TemporarySitemapStream;
-        $expected = 0;
+        $chunks = DB::connection($connection)->table('sitemap_entry_chunks')->useWritePdo()->where('data_id', $stored->id);
 
-        foreach (DB::connection($connection)->table('sitemap_entry_chunks')->useWritePdo()
-            ->where('entry_id', $id)->orderBy('position')->lazy(1) as $chunk) {
-            if ((int) $chunk->position !== $expected++) {
-                throw new RuntimeException('A stored sitemap entry has missing chunks.');
-            }
+        // One primary-key lookup per chunk keeps memory bounded without offset pagination.
+        for ($position = 0; $position < $stored->chunks; $position++) {
+            $chunk = (clone $chunks)->where('position', $position)->first(['compressed', 'data'])
+                ?? throw new RuntimeException('A stored sitemap entry has missing chunks.');
 
             $stream->append(self::decodeChunk($chunk->data, (bool) $chunk->compressed));
         }
 
-        if ($expected !== (int) $count || $stream->hash() !== $hash) {
-            throw new RuntimeException('A stored sitemap entry has incomplete or invalid chunks.');
+        if ($stream->hash() !== $stored->hash) {
+            throw new RuntimeException('A stored sitemap entry has invalid chunks.');
         }
         $stream->seal();
 
-        return new self($date, $stream, $id);
+        return new self($date, $stream, $stored->id);
     }
 
     private static function decodeChunk(string $encoded, bool $compressed): string
@@ -108,8 +98,8 @@ final readonly class RenderedEntry
         }
     }
 
-    /** Persist only while the caller owns the rebuild row lock. */
-    public function persist(Connection $connection): string
+    /** Write the records as bounded chunks under this entry's fresh ID. */
+    public function persist(Connection $connection): StoredEntry
     {
         $position = 0;
         $compression = config('laravel-sitemap.compression', true);
@@ -126,31 +116,25 @@ final readonly class RenderedEntry
                 throw new RuntimeException('Unable to compress sitemap records.');
             }
 
-            $connection->table('sitemap_entry_chunks')->upsert([[
-                'entry_id' => $this->id, 'position' => $position++,
+            // Base64 keeps binary data portable through every driver's text bindings.
+            $connection->table('sitemap_entry_chunks')->insert([
+                'data_id' => $this->id, 'position' => $position++,
                 'compressed' => $compress, 'data' => base64_encode($encoded),
-            ]], ['entry_id', 'position'], ['data', 'compressed']);
+            ]);
         }
 
-        if ($position === 0) {
-            $connection->table('sitemap_entry_chunks')->upsert([[
-                'entry_id' => $this->id, 'position' => 0, 'compressed' => false, 'data' => '',
-            ]], ['entry_id', 'position'], ['data', 'compressed']);
-            $position = 1;
-        }
-
-        return 'chunks:'.$this->id.':'.$position.':'.$this->records->hash();
+        return new StoredEntry($this->id, $position, $this->records->hash());
     }
 
     /** Remove chunks persisted by a build that never staged them; nothing else references this ID. */
     public function discard(Connection $connection): void
     {
-        $connection->table('sitemap_entry_chunks')->where('entry_id', $this->id)->delete();
+        $connection->table('sitemap_entry_chunks')->where('data_id', $this->id)->delete();
     }
 
-    /** @return array{last_modified_at: string|null, url_data: self} */
+    /** @return array{last_modified_at: string|null, data: self} */
     public function toStorage(): array
     {
-        return ['last_modified_at' => $this->lastModifiedAt?->format(DATE_ATOM), 'url_data' => $this];
+        return ['last_modified_at' => $this->lastModifiedAt?->format(DATE_ATOM), 'data' => $this];
     }
 }

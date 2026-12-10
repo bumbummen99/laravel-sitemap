@@ -482,9 +482,8 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
     expect(DB::table('failed_jobs')->count())->toBe(0)
         ->and(DB::table('sitemap_entry_result_candidates')->count())->toBe(0);
 
-    $referencedChunks = DB::table('sitemap_entry_results')->where('url_data', 'like', 'chunks:%')->pluck('url_data')
-        ->map(static fn (string $data): string => explode(':', $data)[1])->unique()->sort()->values()->all();
-    expect(DB::table('sitemap_entry_chunks')->distinct()->orderBy('entry_id')->pluck('entry_id')->all())->toBe($referencedChunks);
+    $referencedChunks = DB::table('sitemap_entry_results')->where('data_chunks', '>', 0)->distinct()->orderBy('data_id')->pluck('data_id')->all();
+    expect(DB::table('sitemap_entry_chunks')->distinct()->orderBy('data_id')->pluck('data_id')->all())->toBe($referencedChunks);
 
     $active = app(SitemapSnapshotCache::class)->activePublicationId();
     expect($active?->revision)->toBe($publishedRevision())

@@ -35,7 +35,9 @@ return new class extends Migration
             $table->string('entry_key', 64)->primary();
             $table->unsignedBigInteger('source_version')->default(0);
             $table->string('last_modified_at', 40)->nullable();
-            $table->longText('url_data');
+            $table->char('data_id', 32);
+            $table->unsignedInteger('data_chunks');
+            $table->char('data_hash', 32);
         });
 
         Schema::create('sitemap_entry_result_candidates', function (Blueprint $table): void {
@@ -44,8 +46,19 @@ return new class extends Migration
             $table->string('entry_key', 64);
             $table->unsignedBigInteger('source_version');
             $table->string('last_modified_at', 40)->nullable();
-            $table->longText('url_data');
+            $table->char('data_id', 32);
+            $table->unsignedInteger('data_chunks');
+            $table->char('data_hash', 32);
             $table->primary(['capture', 'entry_key']);
+        });
+
+        // Entry records in bounded, optionally gzipped and base64-encoded chunks, referenced by data_id.
+        Schema::create('sitemap_entry_chunks', function (Blueprint $table): void {
+            $table->char('data_id', 32);
+            $table->unsignedInteger('position');
+            $table->boolean('compressed');
+            $table->longText('data');
+            $table->primary(['data_id', 'position']);
         });
 
         Schema::create('sitemap_snapshots', function (Blueprint $table): void {
@@ -60,6 +73,7 @@ return new class extends Migration
     public function down(): void
     {
         Schema::dropIfExists('sitemap_snapshots');
+        Schema::dropIfExists('sitemap_entry_chunks');
         Schema::dropIfExists('sitemap_entry_result_candidates');
         Schema::dropIfExists('sitemap_entry_results');
         Schema::dropIfExists('sitemap_changes');

@@ -321,7 +321,7 @@ it('stores bounded entry chunks and rejects incomplete or corrupted snapshots', 
         ->toBe(['https://example.test/large' => $xml]);
 
     $chunk = $damage === 'middle' ? $chunks[1] : $chunks[2];
-    $query = DB::table('sitemap_entry_chunks')->where('entry_id', $chunk->entry_id)->where('position', $chunk->position);
+    $query = DB::table('sitemap_entry_chunks')->where('data_id', $chunk->data_id)->where('position', $chunk->position);
 
     if ($damage === 'corruption') {
         $query->update(['data' => base64_encode('corrupted'), 'compressed' => false]);

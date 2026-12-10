@@ -390,9 +390,8 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
         }
     }
 
-    $referencedChunks = DB::table('sitemap_entry_results')->where('url_data', 'like', 'chunks:%')->pluck('url_data')
-        ->map(static fn (string $data): string => explode(':', $data)[1])->unique()->sort()->values()->all();
-    expect(DB::table('sitemap_entry_chunks')->distinct()->orderBy('entry_id')->pluck('entry_id')->all())->toBe($referencedChunks);
+    $referencedChunks = DB::table('sitemap_entry_results')->where('data_chunks', '>', 0)->distinct()->orderBy('data_id')->pluck('data_id')->all();
+    expect(DB::table('sitemap_entry_chunks')->distinct()->orderBy('data_id')->pluck('data_id')->all())->toBe($referencedChunks);
 
     foreach ($servers as $directory) {
         $copies = File::directories($directory);
