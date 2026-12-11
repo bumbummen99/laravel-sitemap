@@ -24,14 +24,14 @@ Use this skill when a Laravel application needs to integrate the Laravel Sitemap
 
 ### 2. Configure entries and tracking
 
-- Publish the config with `laravel-sitemap-config` and the migrations with `laravel-sitemap-migrations`, then run `php artisan migrate`.
+- Publish the config with `laravel-sitemap-config`, then run `php artisan migrate`. Apps keeping migrations previously published under different filenames should set `load_migrations` to `false` and copy only new migration files.
 - Register `SkyRaptor\LaravelSitemap\Entries\SitemapEntry` classes for fixed URLs, or `SkyRaptor\LaravelSitemap\Entries\EloquentSitemapEntry` classes for one URL per model, in `laravel-sitemap.entries`.
 - If an entry needs its own base class, implement `SkyRaptor\LaravelSitemap\Contracts\SitemapEntry` directly. For automatic tracking, use `Contracts\TrackedSitemapEntry` with `Concerns\TracksSitemapEntryChanges`.
 - For dynamic entries, implement `query(): Builder`. Each URL uses that model's `updated_at` as `lastmod`; override `lastModificationDateFor(Model $model)` for another date. Unknown dates omit `lastmod`, and the package never invents one. For static content, override `getLastModificationDate()` and return your own baseline date. Models implementing Spatie's `Sitemapable` are mapped automatically; otherwise implement `getUrlForModel(Model $model)`.
 - Use Spatie `Url` tags from `Sitemapable::toSitemapTag()` or override `customizeUrl(Url $url, ?Model $model)` to add image, video, news, or alternate-language tags. Set `stylesheet_url` for XML styling. `max_tags_per_sitemap` (default 50,000) and `max_bytes_per_sitemap` (default 50,000,000) split larger sitemaps into an index and numbered `/sitemap_N.xml` children.
-- Override `modificationPage()` and `trackedModels()` on entries that should rebuild when models change. Add `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges` to those models; it tracks `created`, `updated`, and `deleted` inside transactions. Override `trackedModelQueries()` for constrained cold-start dates on fixed URLs or `shouldTrackModelChange()` to filter model events.
+- Override `modificationPage()` and `trackedModels()` on entries that should rebuild when models change. Model events are tracked automatically. Use an explicit transaction or the optional `TracksSitemapChanges` trait when writes and sitemap records must be atomic. Override `trackedModelQueries()` for constrained cold-start dates on fixed URLs or `shouldTrackModelChange()` to filter model events. Use `shared.models` and `shared.settings` for dependencies across fixed URLs.
 - For Spatie Settings, enable `settings_integration` and return the settings classes from `trackedSettings()` on the entry. Those classes implement `SkyRaptor\LaravelSitemap\Contracts\TrackedSettings` and use `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapSettings`.
-- For application-specific media events, override `usesMedia()` on entries with a modification page and call `SkyRaptor\LaravelSitemap\Facades\LaravelSitemap::mediaChanged($id)` after the media change.
+- Override `usesMedia()` on entries with a modification page. Set `media_owner` to the Spatie media owner model to batch its events automatically. For other media sources call `SkyRaptor\LaravelSitemap\Facades\LaravelSitemap::mediaChanged($id)` after the media change.
 
 ### 3. Configure the cache and generation
 
@@ -39,7 +39,7 @@ Use this skill when a Laravel application needs to integrate the Laravel Sitemap
 - All processes must also share a lock-capable default cache store and the default database connection. Read page revisions and entry queries from the primary database, not a lagging replica.
 - `generation` defaults to `auto`: builds run on a queue worker, or in the next sitemap request when the default queue connection is `sync`. Force `queue` or `request` when needed; request mode needs no worker but each full rebuild must fit in a web request.
 - In queue mode, keep queue workers and the scheduler running. Saves share one queued build delayed by `debounce` seconds (default 10, `0` disables).
-- After deployment run `sitemap:generate`. Schedule `sitemap:recover` every minute; also run it after restoring a database backup.
+- After deployment run `sitemap:generate`. To fallback to the deployment date for fixed URLs without a recorded modification, enable `deployment_baseline` and run `sitemap:generate --deployment`. Schedule `sitemap:recover` every minute; also run it after restoring a database backup.
 - Each web server keeps a local copy of the active sitemap (`local_copy.enabled`, `local_copy.path`, default `storage/framework/sitemap`). Keep `local_copy.path` `null` on Vapor so it resolves to temporary storage.
 - Generation and HTTP use disk-backed streams, so provide writable PHP temporary storage. Custom entries should yield tags instead of collecting them, and the app should avoid response-buffering middleware on the sitemap routes.
 - Sitemap responses send `Cache-Control: public` with an `ETag` and answer matching `If-None-Match` requests with `304`. Tune `http_cache.max_age`, `stale_while_revalidate` and `stale_if_error` (seconds; defaults 60, 60 and 86400) and put a CDN in front of the sitemap routes for heavy bot traffic.
@@ -52,7 +52,7 @@ Read before executing:
 
 ## Examples
 
-- Call `SkyRaptor\LaravelSitemap\Services\SitemapChanges::record(['blog'])` inside a database transaction for a bulk change that bypasses model events; prefer `SitemapChanges::recordKeys(['blog'], Post::class, $ids)` when the changed keys are known, so only their URLs are re-rendered.
+- Call `SkyRaptor\LaravelSitemap\Facades\LaravelSitemap::modelsChanged(Post::class, $ids)` inside a database transaction for bulk changes that bypass model events. Omit the IDs to refresh all entries tracking the model.
 - Call `SitemapChanges::requestFullRebuild()` (or run `sitemap:generate`) to refresh every entry.
 - Override `outdatedItemKeys(string $model, array $keys)` on an `EloquentSitemapEntry` to map changes of related models (e.g. a category) to the listed model keys they affect.
 - Use an `EloquentSitemapEntry` for per-record URLs such as published blog posts; keep its query filtered to records that should appear in the sitemap.

@@ -8,6 +8,8 @@ use Illuminate\Support\Facades\Facade;
 
 /**
  * @method static void mediaChanged(int|string $id)
+ * @method static void mediaItemsChanged(list<int|string> $ids)
+ * @method static void modelsChanged(class-string<\Illuminate\Database\Eloquent\Model> $model, iterable<int|string>|null $keys = null, ?string $connection = null)
  *
  * @see \SkyRaptor\LaravelSitemap\Services\LaravelSitemap
  */

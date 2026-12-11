@@ -4,13 +4,18 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Tests\Feature;
 
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
+use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
+use SkyRaptor\LaravelSitemap\Facades\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
+use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapPostsEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
 use SkyRaptor\LaravelSitemap\Tests\TestCase;
@@ -58,6 +63,89 @@ class ProviderIntegrationTest extends TestCase
         Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
 
         $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/blog/'.$model->getKey(), false);
+    }
+
+    public function test_shared_models_are_automatically_tracked_and_can_be_invalidated_by_class(): void
+    {
+        Queue::fake([GenerateSitemap::class]);
+        $model = new class extends Model
+        {
+            protected $table = 'sitemap_test_models';
+
+            protected $guarded = [];
+        };
+        $entry = new class extends SitemapEntry
+        {
+            public function modificationPage(): string
+            {
+                return 'landing';
+            }
+
+            public function getUrl(): string
+            {
+                return 'https://example.test/';
+            }
+        };
+        config([
+            'laravel-sitemap.entries' => [$entry::class, SitemapPostsEntry::class],
+            'laravel-sitemap.shared.models' => [$model::class],
+        ]);
+
+        DB::beginTransaction();
+        $model->newQuery()->create(['published' => false]);
+        $this->assertDatabaseHas('sitemap_changes', ['page' => 'landing']);
+        Queue::assertNothingPushed();
+        DB::rollBack();
+        $this->assertDatabaseCount('sitemap_changes', 0);
+
+        $saved = $model->newQuery()->create(['published' => true]);
+        $this->assertDatabaseHas('sitemap_changes', ['page' => 'landing', 'model_key' => (string) $saved->getKey()]);
+
+        DB::transaction(function () use ($model, $saved): void {
+            $model->newQuery()->whereKey($saved->getKey())->update(['published' => false]);
+            LaravelSitemap::modelsChanged($model::class, [$saved->getKey()]);
+        });
+
+        $this->assertDatabaseCount('sitemap_changes', 2);
+        $this->assertDatabaseMissing('sitemap_changes', ['page' => 'posts']);
+        Queue::assertPushed(GenerateSitemap::class);
+    }
+
+    public function test_a_deployment_supplies_a_baseline_without_overwriting_recorded_page_changes(): void
+    {
+        Queue::fake([GenerateSitemap::class]);
+        $entry = new class extends SitemapEntry
+        {
+            public function modificationPage(): string
+            {
+                return 'landing';
+            }
+
+            public function getUrl(): string
+            {
+                return 'https://example.test/';
+            }
+
+            public function trackedModels(): array
+            {
+                return [SitemapTestModel::class];
+            }
+        };
+        config(['laravel-sitemap.entries' => [$entry::class], 'laravel-sitemap.deployment_baseline' => true]);
+        $this->travelTo(Carbon::parse('2026-01-01 10:00:00 UTC'));
+        SitemapTestModel::query()->createQuietly(['published' => true]);
+
+        $this->travelTo(Carbon::parse('2026-01-02 10:00:00 UTC'));
+        $this->artisan('sitemap:generate', ['--deployment' => true])->assertSuccessful();
+        $this->assertSame('2026-01-02T10:00:00+00:00', $entry->getLastModificationDate()?->toIso8601String());
+        Queue::assertPushed(GenerateSitemap::class);
+
+        $this->travelTo(Carbon::parse('2026-01-03 10:00:00 UTC'));
+        SitemapChanges::record(['landing']);
+
+        $this->travelTo(Carbon::parse('2026-01-04 10:00:00 UTC'));
+        $this->artisan('sitemap:generate', ['--deployment' => true])->assertSuccessful();
+        $this->assertSame('2026-01-03T10:00:00+00:00', $entry->getLastModificationDate()?->toIso8601String());
     }
 
     public function test_model_writes_need_no_sitemap_configuration(): void

@@ -10,7 +10,6 @@ use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 use SkyRaptor\LaravelSitemap\Support\TrackedSettingsRevision;
 use Spatie\LaravelSettings\SettingsRepositories\DatabaseSettingsRepository;
-use Spatie\LaravelSettings\Support\SettingsCacheFactory;
 
 trait TracksSitemapSettings
 {
@@ -81,7 +80,10 @@ trait TracksSitemapSettings
 
     private function revisionBeforeLoad(): ?string
     {
-        if (DB::transactionLevel() > 0 || ! app(SettingsCacheFactory::class)->build(static::repository())->isEnabled()) {
+        $repositories = config('settings.repositories', []);
+        $cache = $repositories[static::repository()]['cache'] ?? config('settings.cache');
+
+        if (! ($cache['enabled'] ?? false) || DB::transactionLevel() > 0) {
             return null;
         }
 
