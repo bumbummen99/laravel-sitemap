@@ -53,6 +53,7 @@ Read before executing:
 ## Examples
 
 - Call `SkyRaptor\LaravelSitemap\Facades\LaravelSitemap::modelsChanged(Post::class, $ids)` inside a database transaction for bulk changes that bypass model events. Omit the IDs to refresh all entries tracking the model.
+- Add `SkyRaptor\LaravelSitemap\Concerns\TracksFilamentReordering` to Filament pages or relation managers with reorderable tables; reordering bypasses model events. Override `recordSitemapReordering(array $order)` when only specific pages depend on the order.
 - Call `SitemapChanges::requestFullRebuild()` (or run `sitemap:generate`) to refresh every entry.
 - Override `outdatedItemKeys(string $model, array $keys)` on an `EloquentSitemapEntry` to map changes of related models (e.g. a category) to the listed model keys they affect.
 - Use an `EloquentSitemapEntry` for per-record URLs such as published blog posts; keep its query filtered to records that should appear in the sitemap.

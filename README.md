@@ -250,6 +250,23 @@ For direct SQL, bulk Eloquent updates or deletes, and muted model events, call `
 LaravelSitemap::modelsChanged(Post::class, $postIds);
 ```
 
+Filament table reordering is a bulk update without model events. Add `SkyRaptor\LaravelSitemap\Concerns\TracksFilamentReordering` to the list page or relation manager with the reorderable table. It runs Filament's reordering and records the reordered models in one transaction. Override `recordSitemapReordering(array $order)` to record something narrower, for example a single page whose content depends on the order:
+
+```php
+use SkyRaptor\LaravelSitemap\Concerns\TracksFilamentReordering;
+use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
+
+class ListProjects extends ListRecords
+{
+    use TracksFilamentReordering;
+
+    protected function recordSitemapReordering(array $order): void
+    {
+        SitemapChanges::record(['portfolio']);
+    }
+}
+```
+
 For page-specific changes unrelated to a model, use `SitemapChanges::record(['blog'])`. If using the optional transaction trait, wrap instance `increment()` or `decrement()` in a transaction as well; the trait does not wrap them.
 
 Entries based on `EloquentSitemapEntry` re-render the listed keys of their own model. To map a change of a related model, such as a renamed category, override `outdatedItemKeys(string $model, array $keys)` to return the keys of the listed models it appears in, or `null` to re-render the whole entry.
