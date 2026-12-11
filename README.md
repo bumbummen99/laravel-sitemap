@@ -205,8 +205,13 @@ In queue mode, `sitemap:generate` queues the build; in request mode it builds im
 ```php
 use Illuminate\Support\Facades\Schedule;
 
-Schedule::command('sitemap:recover')->everyMinute();
+Schedule::command('sitemap:recover')
+    ->everyMinute()
+    ->onOneServer()
+    ->withoutOverlapping();
 ```
+
+For applications whose scheduler runs on multiple servers, add `->onOneServer()->withoutOverlapping()` to scheduled recovery. `onOneServer()` requires all servers to share Laravel's default cache store, configured with a driver that supports atomic locks. The package does not register this schedule automatically; the application owns its schedule and may choose its frequency and locking policy.
 
 In queue mode, run the scheduler and asynchronous queue workers continuously. Recovery requeues missing or pending work, including a failed post-commit dispatch or exhausted retries. It also removes superseded cache publications and those that a build killed more than an hour ago staged but never activated or discarded. A job that finds another build running exits without waiting or reporting an error; the active build queues a follow-up if changes remain. Requests for a missing or outdated sitemap queue a build only if no earlier request already did: the first one leaves a marker in the sitemap cache that stays until a build job finds nothing left to do, through retries, back-to-back builds and parallel entry renders. Any number of requests, before or during a build, therefore queue at most one build. If a worker dies with the marker in place, it expires after 300 seconds plus `debounce`, and recovery queues pending work in the meantime. If a build fails or a worker is killed, recovery queues the pending work again. Real build failures are retried up to 15 attempts. If a build commits but the cache rejects its publication, the job's retry republishes the committed snapshot without rerendering. Monitor queue and scheduler errors. Workers must enforce the job's 90-second timeout, and the queue retry or visibility timeout must exceed it. In request mode, recovery builds pending changes directly, so crawlers rarely wait for a rebuild; it is optional but recommended.
 
