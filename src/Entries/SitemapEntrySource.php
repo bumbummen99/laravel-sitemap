@@ -18,6 +18,18 @@ abstract class SitemapEntrySource implements TrackedSitemapEntry
 
     public ?string $changeFrequency = Url::CHANGE_FREQUENCY_MONTHLY;
 
+    /** @param list<int|string> $ids */
+    public function usesAnyMedia(array $ids): bool
+    {
+        foreach ($ids as $id) {
+            if ($this->usesMedia($id)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     protected function createUrl(
         string $location,
         ?CarbonInterface $lastModificationDate,

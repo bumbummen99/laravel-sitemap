@@ -9,7 +9,10 @@ use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use LogicException;
+use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Models\PageModification;
+use SkyRaptor\LaravelSitemap\Models\SitemapDeployment;
+use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 
 trait TracksSitemapEntryChanges
 {
@@ -48,17 +51,22 @@ trait TracksSitemapEntryChanges
     {
         $page = $this->modificationPage();
 
-        if ($page === null) {
-            return null;
+        if ($page !== null && ($recorded = PageModification::lastModifiedAtFor($page)) !== null) {
+            return $recorded;
         }
 
-        return PageModification::lastModifiedAtFor($page) ?? $this->latestTrackedModelModification();
+        $latest = $page === null ? null : $this->latestTrackedModelModification();
+        $baseline = $this instanceof SitemapEntry && config('laravel-sitemap.deployment_baseline')
+            ? SitemapDeployment::lastDeployedAt()
+            : null;
+
+        return $baseline === null ? $latest : ($latest?->max($baseline) ?? $baseline);
     }
 
     private function latestTrackedModelModification(): ?CarbonInterface
     {
         $latest = null;
-        $models = $this->trackedModels();
+        $models = app(LaravelSitemap::class)->modelsForEntry($this);
         $queriesByModel = $this->trackedModelQueriesByModel($models);
 
         foreach ($models as $model) {

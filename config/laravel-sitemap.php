@@ -5,6 +5,15 @@ declare(strict_types=1);
 return [
     'entries' => [],
 
+    'shared' => [
+        'models' => [],
+        'settings' => [],
+    ],
+
+    'load_migrations' => true,
+
+    'deployment_baseline' => false,
+
     // 'queue' rebuilds on a worker; 'request' rebuilds in the next sitemap request;
     // 'auto' uses 'request' when the default queue connection is sync.
     'generation' => 'auto',
@@ -39,4 +48,6 @@ return [
 
     'settings_integration' => false,
 
+    // The Spatie media owner model whose keys entries look up in usesMedia().
+    'media_owner' => null,
 ];

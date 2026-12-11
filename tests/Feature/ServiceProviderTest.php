@@ -23,10 +23,6 @@ it('registers the artisan command', function () {
 });
 
 it('creates the sitemap tables on migrate and removes them on rollback', function (): void {
-    $options = [
-        '--path' => __DIR__.'/../../database/migrations',
-        '--realpath' => true,
-    ];
     $tables = [
         'sitemap_page_modifications',
         'sitemap_changes',
@@ -40,15 +36,16 @@ it('creates the sitemap tables on migrate and removes them on rollback', functio
         'sitemap_published_files',
         'sitemap_file_chunks',
         'sitemap_snapshots',
+        'sitemap_deployment',
     ];
 
-    $this->artisan('migrate', $options)->assertSuccessful();
+    $this->artisan('migrate')->assertSuccessful();
 
     foreach ($tables as $table) {
         expect(Schema::hasTable($table))->toBeTrue();
     }
 
-    $this->artisan('migrate:rollback', $options)->assertSuccessful();
+    $this->artisan('migrate:rollback')->assertSuccessful();
 
     foreach ($tables as $table) {
         expect(Schema::hasTable($table))->toBeFalse();
