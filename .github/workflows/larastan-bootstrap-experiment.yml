@@ -1,4 +1,4 @@
-name: Larastan single-bootstrap experiment
+name: Larastan bootstrap initialization experiment
 
 on:
   push:
@@ -40,20 +40,23 @@ jobs:
           composer require "laravel/framework:${{ matrix.laravel }}" "orchestra/testbench:${{ matrix.testbench }}" --no-interaction --no-update
           composer update --prefer-stable --prefer-dist --no-interaction --no-progress --no-scripts
           composer run prepare
-      - name: Apply experimental single-bootstrap resolver
+      - name: Apply experimental resolver
         run: php .github/experiments/larastan-bootstrap/apply.php
-      - name: Test cold bootstrap with parallel PHPStan
+      - name: Test repeated cold bootstraps with parallel PHPStan
         shell: bash
         env:
           LARASTAN_EXPERIMENT_TRACE: ${{ runner.temp }}/larastan-bootstrap-trace.jsonl
         run: |
           set -e
-          php vendor/bin/phpstan clear-result-cache -c .github/experiments/larastan-bootstrap/phpstan.neon
-          php .github/experiments/larastan-bootstrap/cold.php
-          php -r 'if (file_put_contents(getenv("LARASTAN_EXPERIMENT_TRACE"), "") === false) { exit(1); }'
-          php vendor/bin/phpstan analyse --no-progress -c .github/experiments/larastan-bootstrap/phpstan.neon
-          php .github/experiments/larastan-bootstrap/verify.php
-          php .github/experiments/larastan-bootstrap/verify-cold.php
+          for attempt in 1 2 3 4 5; do
+            echo "Cold attempt $attempt"
+            php vendor/bin/phpstan clear-result-cache -c .github/experiments/larastan-bootstrap/phpstan.neon
+            php .github/experiments/larastan-bootstrap/cold.php
+            php -r 'if (file_put_contents(getenv("LARASTAN_EXPERIMENT_TRACE"), "") === false) { exit(1); }'
+            php vendor/bin/phpstan analyse --no-progress -c .github/experiments/larastan-bootstrap/phpstan.neon
+            php .github/experiments/larastan-bootstrap/verify.php
+            php .github/experiments/larastan-bootstrap/verify-cold.php
+          done
       - name: Run parallel analysis repeatedly
         shell: bash
         env:

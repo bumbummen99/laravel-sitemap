@@ -21,6 +21,46 @@ foreach ($replacements as $old => $new) {
     $source = str_replace($old, $new, $source);
 }
 
+$needle = "    public static function resolve(): Application\n    {\n";
+if (substr_count($source, $needle) !== 1) {
+    throw new RuntimeException('Unexpected Larastan resolver entry point.');
+}
+
+$wrapper = <<<'PHP'
+    public static function resolve(): Application
+    {
+        $basePath = class_exists(Config::class)
+            ? Config::loadFromYaml((string) getcwd())['laravel']
+            : Testbench::applicationBasePath();
+        $basePath = realpath($basePath);
+        if ($basePath === false) {
+            throw new \RuntimeException('Unable to resolve the Testbench application path.');
+        }
+
+        $lockPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'larastan-experiment-' . hash('sha256', PHP_OS_FAMILY === 'Windows' ? strtolower($basePath) : $basePath) . '.lock';
+        $lock = fopen($lockPath, 'c');
+        if ($lock === false) {
+            throw new \RuntimeException('Unable to open the Testbench bootstrap lock.');
+        }
+
+        try {
+            if (! flock($lock, LOCK_EX)) {
+                throw new \RuntimeException('Unable to acquire the Testbench bootstrap lock.');
+            }
+
+            return self::resolveUnlocked();
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
+    }
+
+    private static function resolveUnlocked(): Application
+    {
+PHP;
+
+$source = str_replace($needle, $wrapper."\n", $source);
+
 if (file_put_contents($path, $source) === false) {
     throw new RuntimeException('Unable to write the experimental resolver.');
 }
