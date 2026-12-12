@@ -31,6 +31,9 @@ $needle = "    public function shouldRecompile(\$manifest, \$providers)\n    {\n
 if ($source === false || substr_count($source, $needle) !== 1) {
     throw new RuntimeException('Unexpected provider repository; tracing cannot be applied.');
 }
+if (file_put_contents($path.'.experiment-original', $source) === false) {
+    throw new RuntimeException('Unable to back up the provider repository.');
+}
 
 $trace = <<<'PHP'
         $classes = array_column(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS), 'class');

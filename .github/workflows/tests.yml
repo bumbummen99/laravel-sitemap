@@ -168,6 +168,10 @@ jobs:
           composer analyse -- --configuration=.github/experiments/larastan-bootstrap/phpstan.neon
           php .github/experiments/larastan-bootstrap/verify.php
 
+      - name: Restore Laravel after tracing (Windows)
+        if: runner.os == 'Windows'
+        run: php .github/experiments/larastan-bootstrap/restore.php
+
       - name: Test Suite
         if: runner.os != 'Windows'
         run: composer test:unit
