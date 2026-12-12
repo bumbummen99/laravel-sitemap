@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Services;
 
+use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use LogicException;
+use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Enums\GenerationMode;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Models\SitemapChange;
@@ -76,6 +78,43 @@ class SitemapChanges
     }
 
     /**
+     * Re-render after a deployment: every entry that does not list models, since those are cheap and
+     * may use the deployment date, and an entry listing models only if its fingerprint changed.
+     */
+    public static function requestDeploymentRebuild(): void
+    {
+        self::requestRebuild(deployment: true, entryKeys: []);
+    }
+
+    /**
+     * Re-render the given configured entries as a whole without changing any page date, e.g. after
+     * changing URL logic the entry fingerprint does not cover.
+     *
+     * @param  list<class-string<SitemapEntry>>  $entries
+     */
+    public static function requestEntryRebuild(array $entries): void
+    {
+        if ($entries !== []) {
+            self::requestRebuild(deployment: false, entryKeys: array_map(SitemapPlanner::entryKey(...), $entries));
+        }
+    }
+
+    /** @param  list<string>  $entryKeys */
+    private static function requestRebuild(bool $deployment, array $entryKeys): void
+    {
+        $database = DB::connection();
+        $queued = GenerationMode::fromConfiguration() === GenerationMode::Queue;
+
+        $database->transaction(function () use ($database, $deployment, $entryKeys, $queued): void {
+            SitemapChange::recordRebuild($database->getName(), $deployment, $entryKeys);
+
+            if ($queued) {
+                self::dispatchAfterCommit($database);
+            }
+        });
+    }
+
+    /**
      * @param  list<string>  $pages
      * @param  class-string<Model>|null  $model
      * @param  list<string>  $keys
@@ -89,17 +128,22 @@ class SitemapChanges
             throw new LogicException('Sitemap changes must use the default database connection.');
         }
 
-        $delay = $queued ? GenerateSitemap::debounceSeconds() : 0;
-
-        $database->transaction(function () use ($pages, $database, $full, $model, $keys, $queued, $delay): void {
+        $database->transaction(function () use ($pages, $database, $full, $model, $keys, $queued): void {
             SitemapChange::record($database->getName(), $pages, $full, $model, $keys);
 
             if ($queued) {
-                $database->afterCommit(static function () use ($delay): void {
-                    app(SitemapSnapshotCache::class)->recordChange();
-                    GenerateSitemap::dispatch()->delay($delay);
-                });
+                self::dispatchAfterCommit($database);
             }
+        });
+    }
+
+    private static function dispatchAfterCommit(Connection $database): void
+    {
+        $delay = GenerateSitemap::debounceSeconds();
+
+        $database->afterCommit(static function () use ($delay): void {
+            app(SitemapSnapshotCache::class)->recordChange();
+            GenerateSitemap::dispatch()->delay($delay);
         });
     }
 }

@@ -220,7 +220,7 @@ class SitemapGenerator
 
             // Consumes only the claimed changes, so changes recorded meanwhile stay pending.
             SitemapChange::claimed($current->capture)->consume($connection);
-            $this->builds->finish($connection);
+            $this->builds->finish($connection, $current->removedEntryKeys);
 
             return ['build' => $current, 'committed' => $committed];
         });

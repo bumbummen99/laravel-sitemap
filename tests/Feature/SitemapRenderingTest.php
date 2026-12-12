@@ -26,7 +26,9 @@ beforeEach(function (): void {
 function renderSitemapEntry(SitemapEntryContract $entry): SitemapFiles
 {
     if (! Schema::hasTable('sitemap_urls')) {
-        (require __DIR__.'/../../database/migrations/2026_01_01_000000_create_sitemap_tables.php')->up();
+        foreach (glob(__DIR__.'/../../database/migrations/*.php') ?: [] as $migration) {
+            (require $migration)->up();
+        }
     }
 
     app()->instance($entry::class, $entry);

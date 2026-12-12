@@ -23,7 +23,14 @@ class SitemapPlanner
         private readonly SitemapSnapshotStore $snapshots,
         private readonly SitemapSnapshotCache $cache,
         private readonly SitemapBuildStore $builds,
+        private readonly SitemapEntryFingerprint $fingerprint,
     ) {}
+
+    /** The key a build stores an entry's results under, so they survive reordering the configuration. */
+    public static function entryKey(string $entryClass): string
+    {
+        return hash('sha256', $entryClass);
+    }
 
     /**
      * Claim the pending changes and start a build of what they outdate. Hold the generation lock.
@@ -39,14 +46,25 @@ class SitemapPlanner
         $options = SitemapRenderOptions::fromConfiguration();
         $entries = $this->entries();
         $publishedKeys = $published?->entryKeys() ?? [];
+        $fingerprints = $changes->deployment ? $this->builds->fingerprints($connection) : [];
         $pending = [];
+        $renderedWith = [];
 
         foreach ($entries as $entryKey => $entry) {
-            $whole = $changes->full || ! in_array($entryKey, $publishedKeys, true);
+            $fingerprint = $changes->deployment ? $this->fingerprint->of($entry) : null;
+            $whole = $changes->full
+                || ! in_array($entryKey, $publishedKeys, true)
+                || in_array($entryKey, $changes->entryKeys, true)
+                // Entries listing models are skipped unless their code changed, so a deployment never reads every model.
+                || ($changes->deployment && (! $entry instanceof KeyedSitemapEntry || ($fingerprints[$entryKey] ?? null) !== $fingerprint));
             $scope = $this->scope($entry, $changes, $whole);
 
             if ($scope !== null) {
                 $pending[$entryKey] = $scope;
+
+                if ($scope->isWhole()) {
+                    $renderedWith[$entryKey] = $fingerprint ?? $this->fingerprint->of($entry);
+                }
             }
         }
 
@@ -60,6 +78,7 @@ class SitemapPlanner
             $published !== null && $published->render_options !== SitemapSnapshot::row([], $options, 0)['render_options'],
             $changeMarker,
             $pending,
+            $renderedWith,
         ) ?? throw new LogicException('Another sitemap build is in progress.');
     }
 
@@ -73,7 +92,7 @@ class SitemapPlanner
         $entries = [];
 
         foreach ($this->sitemap->entries() as $entry) {
-            $entries[hash('sha256', $entry::class)] ??= $entry;
+            $entries[self::entryKey($entry::class)] ??= $entry;
         }
 
         return $entries === [] ? throw new LogicException('Configure at least one sitemap entry.') : $entries;

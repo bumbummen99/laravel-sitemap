@@ -20,6 +20,8 @@ final readonly class SitemapChangeBatch
      * @param  array<string, array{count: int, changed_at: string}>  $pages
      * @param  array<string, array<string, list<string>>|null>  $items  Changed model keys by page and
      *                                                                  model class, or null when the page changed as a whole.
+     * @param  bool  $deployment  Whether a deployment requested re-rendering what its code may have changed.
+     * @param  list<string>  $entryKeys  Entries requested to re-render as a whole.
      */
     private function __construct(
         private string $batch,
@@ -27,20 +29,23 @@ final readonly class SitemapChangeBatch
         public bool $full,
         public array $pages,
         private array $items,
+        public bool $deployment,
+        public array $entryKeys,
     ) {}
 
     public static function none(): self
     {
-        return new self(self::NONE, 0, false, [], []);
+        return new self(self::NONE, 0, false, [], [], false, []);
     }
 
     /**
      * @param  array<string, array{count: int, changed_at: string}>  $pages
      * @param  array<string, array<string, list<string>>|null>  $items
+     * @param  list<string>  $entryKeys
      */
-    public static function claimed(string $batch, int $changes, bool $full, array $pages, array $items): self
+    public static function claimed(string $batch, int $changes, bool $full, array $pages, array $items, bool $deployment = false, array $entryKeys = []): self
     {
-        return new self($batch, $changes, $full, $pages, $items);
+        return new self($batch, $changes, $full, $pages, $items, $deployment, $entryKeys);
     }
 
     public function isEmpty(): bool
