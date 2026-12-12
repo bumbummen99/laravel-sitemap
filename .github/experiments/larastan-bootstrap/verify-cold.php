@@ -12,12 +12,12 @@ $app = new Application(Config::loadFromYaml(getcwd())['laravel']);
 if (! laravel_vendor_exists($app, getcwd().DIRECTORY_SEPARATOR.'vendor')) {
     throw new RuntimeException('Testbench did not recreate the correct vendor link.');
 }
-if (! is_file($app->getCachedServicesPath()) || ! is_file($app->getCachedPackagesPath())) {
-    throw new RuntimeException('Testbench did not create both manifests.');
+if (! is_file($app->getCachedPackagesPath())) {
+    throw new RuntimeException('Testbench did not create the package manifest.');
 }
 $packages = require $app->getCachedPackagesPath();
 if (! isset($packages['spatie/laravel-sitemap'])) {
     throw new RuntimeException('The sitemap dependency was not discovered.');
 }
 
-echo "Verified the vendor link, service manifest and sitemap package discovery.\n";
+echo "Verified the vendor link, package manifest and sitemap package discovery.\n";

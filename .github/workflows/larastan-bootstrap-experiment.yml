@@ -54,7 +54,7 @@ jobs:
             php .github/experiments/larastan-bootstrap/cold.php
             php -r 'if (file_put_contents(getenv("LARASTAN_EXPERIMENT_TRACE"), "") === false) { exit(1); }'
             php vendor/bin/phpstan analyse --no-progress -c .github/experiments/larastan-bootstrap/phpstan.neon
-            php .github/experiments/larastan-bootstrap/verify.php
+            php .github/experiments/larastan-bootstrap/verify.php --cold
             php .github/experiments/larastan-bootstrap/verify-cold.php
           done
       - name: Run parallel analysis repeatedly

@@ -8,58 +8,54 @@ if ($source === false) {
     throw new RuntimeException('Unable to read the Larastan resolver.');
 }
 
-$replacements = [
-    "Testbench::create(\$config['laravel'], null, ['extra' => ['dont-discover' => ['*']]])" => "new \\Illuminate\\Foundation\\Application(\$config['laravel'])",
-    "Testbench::create(Testbench::applicationBasePath(), null, ['extra' => ['dont-discover' => ['*']]])" => 'new \\Illuminate\\Foundation\\Application(Testbench::applicationBasePath())',
-];
-
-foreach ($replacements as $old => $new) {
-    if (substr_count($source, $old) !== 1) {
-        throw new RuntimeException('Unexpected Larastan resolver; the experiment cannot be applied.');
-    }
-
-    $source = str_replace($old, $new, $source);
-}
-
-$needle = "    public static function resolve(): Application\n    {\n";
+$needle = "        \$resolvingCallback = static function (\$app): void {\n";
 if (substr_count($source, $needle) !== 1) {
-    throw new RuntimeException('Unexpected Larastan resolver entry point.');
+    throw new RuntimeException('Unexpected Larastan resolver; the experiment cannot be applied.');
 }
 
-$wrapper = <<<'PHP'
-    public static function resolve(): Application
-    {
-        $basePath = class_exists(Config::class)
-            ? Config::loadFromYaml((string) getcwd())['laravel']
-            : Testbench::applicationBasePath();
-        $basePath = realpath($basePath);
-        if ($basePath === false) {
-            throw new \RuntimeException('Unable to resolve the Testbench application path.');
+$isolation = <<<'PHP'
+        static $manifestLock = null;
+        static $manifestOwner = null;
+        static $managedCachePath = null;
+
+        if ($manifestOwner !== null && $manifestOwner !== getmypid()) {
+            if (is_resource($manifestLock)) {
+                fclose($manifestLock);
+            }
+            if (($_SERVER['APP_SERVICES_CACHE'] ?? null) === $managedCachePath) {
+                unset($_SERVER['APP_SERVICES_CACHE']);
+            }
+            $manifestLock = $manifestOwner = $managedCachePath = null;
         }
 
-        $lockPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'larastan-experiment-' . hash('sha256', PHP_OS_FAMILY === 'Windows' ? strtolower($basePath) : $basePath) . '.lock';
-        $lock = fopen($lockPath, 'c');
-        if ($lock === false) {
-            throw new \RuntimeException('Unable to open the Testbench bootstrap lock.');
-        }
-
-        try {
-            if (! flock($lock, LOCK_EX)) {
-                throw new \RuntimeException('Unable to acquire the Testbench bootstrap lock.');
+        if (\Illuminate\Support\Env::get('APP_SERVICES_CACHE') === null) {
+            $basePath = class_exists(Config::class)
+                ? (Config::loadFromYaml($workingPath)['laravel'] ?? Testbench::applicationBasePath())
+                : Testbench::applicationBasePath();
+            $cacheDirectory = $basePath . DIRECTORY_SEPARATOR . 'bootstrap' . DIRECTORY_SEPARATOR . 'cache';
+            for ($slot = 0; ; $slot++) {
+                $lockPath = $cacheDirectory . DIRECTORY_SEPARATOR . 'larastan-services-' . $slot . '.lock';
+                $lock = fopen($lockPath, 'c');
+                if ($lock === false) {
+                    throw new \RuntimeException('Unable to open the service manifest slot lock: ' . $lockPath);
+                }
+                if (flock($lock, LOCK_EX | LOCK_NB, $wouldBlock)) {
+                    $manifestLock = $lock;
+                    break;
+                }
+                fclose($lock);
+                if (! $wouldBlock) {
+                    throw new \RuntimeException('Unable to lock the service manifest slot: ' . $lockPath);
+                }
             }
 
-            return self::resolveUnlocked();
-        } finally {
-            flock($lock, LOCK_UN);
-            fclose($lock);
+            $manifestOwner = getmypid();
+            $managedCachePath = 'bootstrap/cache/larastan-services-' . $slot . '.php';
+            $_SERVER['APP_SERVICES_CACHE'] = $managedCachePath;
         }
-    }
-
-    private static function resolveUnlocked(): Application
-    {
 PHP;
 
-$source = str_replace($needle, $wrapper."\n", $source);
+$source = str_replace($needle, $isolation."\n\n".$needle, $source);
 
 if (file_put_contents($path, $source) === false) {
     throw new RuntimeException('Unable to write the experimental resolver.');
