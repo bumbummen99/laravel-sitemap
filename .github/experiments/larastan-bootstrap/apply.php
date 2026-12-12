@@ -23,7 +23,8 @@ if (! is_string($trace) || $trace === '') {
 $classes = array_column(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS), 'class');
 $event = [
     'pid' => getmypid(),
-    'worker' => in_array('PHPStan\Parallel\WorkerRunner', $classes, true),
+    'worker' => in_array('PHPStan\Parallel\WorkerRunner', $classes, true)
+        || in_array('PHPStan\Command\WorkerCommand', $classes, true),
 ];
 file_put_contents($trace, json_encode(['event' => 'acquired', ...$event], JSON_THROW_ON_ERROR).PHP_EOL, FILE_APPEND | LOCK_EX);
 PHP;
