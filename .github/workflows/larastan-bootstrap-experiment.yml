@@ -9,6 +9,24 @@ permissions:
   contents: read
 
 jobs:
+  upstream-regression:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bumbummen99/larastan
+          ref: bd3994af51730a1c51a0e85b87fbe212d67ef612
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.4'
+          extensions: dom, curl, libxml, mbstring, zip, fileinfo
+          tools: composer:v2
+          coverage: none
+      - name: Install Larastan dependencies
+        run: composer update --no-interaction --no-progress --prefer-dist
+      - name: Test Windows manifest contention
+        run: vendor/bin/phpunit tests/Unit/ApplicationResolverTest.php
+
   bootstrap:
     strategy:
       fail-fast: false
