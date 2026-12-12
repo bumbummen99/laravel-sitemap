@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: bumbummen99/larastan
-          ref: 936260b607bb9b22328806c0b3647c6ee71f450b
+          ref: a5fc3896351363c07b78c3ca2113c38ea2259afe
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: '8.4'
