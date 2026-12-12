@@ -1,0 +1,8 @@
+includes:
+    - ../../../phpstan.neon.dist
+
+parameters:
+    parallel:
+        jobSize: 1
+        minimumNumberOfJobsPerProcess: 1
+        maximumNumberOfProcesses: 4

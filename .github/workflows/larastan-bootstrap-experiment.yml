@@ -1,0 +1,57 @@
+name: Larastan bootstrap experiment
+
+on:
+  push:
+    branches: [experiment/larastan-windows-bootstrap]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        include:
+          - os: windows-latest
+            php: '8.4'
+            laravel: '12.*'
+            testbench: '10.*'
+          - os: ubuntu-latest
+            php: '8.4'
+            laravel: '12.*'
+            testbench: '10.*'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PAO_DISABLE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: dom, curl, libxml, mbstring, zip, fileinfo, sqlite, pdo_sqlite, bcmath, intl
+          tools: composer:v2
+          coverage: none
+      - name: Install dependencies
+        run: |
+          composer require "laravel/framework:${{ matrix.laravel }}" "orchestra/testbench:${{ matrix.testbench }}" --no-interaction --no-update
+          composer update --prefer-stable --prefer-dist --no-interaction --no-progress --no-scripts
+          composer run prepare
+      - name: Apply experimental bootstrap lock
+        run: php .github/experiments/larastan-bootstrap/apply.php
+      - name: Run parallel analysis repeatedly
+        shell: bash
+        env:
+          LARASTAN_EXPERIMENT_TRACE: ${{ runner.temp }}/larastan-bootstrap-trace.jsonl
+        run: |
+          set -e
+          for attempt in 1 2 3 4 5; do
+            echo "Attempt $attempt"
+            php vendor/bin/phpstan clear-result-cache -c .github/experiments/larastan-bootstrap/phpstan.neon
+            php -r 'if (file_put_contents(getenv("LARASTAN_EXPERIMENT_TRACE"), "") === false) { exit(1); }'
+            php vendor/bin/phpstan analyse --no-progress -c .github/experiments/larastan-bootstrap/phpstan.neon
+            php .github/experiments/larastan-bootstrap/verify.php
+          done
