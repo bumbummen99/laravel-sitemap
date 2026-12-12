@@ -2,44 +2,52 @@
 
 declare(strict_types=1);
 
-$path = __DIR__.'/../../../vendor/larastan/larastan/bootstrap.php';
+$path = __DIR__.'/../../../vendor/larastan/larastan/src/ApplicationResolver.php';
 $source = file_get_contents($path);
-
-if ($source === false || substr_count($source, "\ntry {\n") !== 1 || ! str_ends_with($source, "}\n")) {
-    throw new RuntimeException('Unexpected Larastan bootstrap; the experiment cannot be applied.');
+if ($source === false) {
+    throw new RuntimeException('Unable to read the Larastan resolver.');
 }
 
-$lock = <<<'PHP'
-
-$lockPath = sys_get_temp_dir().DIRECTORY_SEPARATOR.'larastan-experiment-'.hash('sha256', getcwd()).'.lock';
-$lock = fopen($lockPath, 'c');
-if ($lock === false || ! flock($lock, LOCK_EX)) {
-    throw new RuntimeException('Unable to lock Larastan bootstrap.');
-}
-$trace = getenv('LARASTAN_EXPERIMENT_TRACE');
-if (! is_string($trace) || $trace === '') {
-    throw new RuntimeException('Missing experiment trace path.');
-}
-$classes = array_column(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS), 'class');
-$event = [
-    'pid' => getmypid(),
-    'worker' => in_array('PHPStan\Parallel\WorkerRunner', $classes, true)
-        || in_array('PHPStan\Command\WorkerCommand', $classes, true),
+$replacements = [
+    "Testbench::create(\$config['laravel'], null, ['extra' => ['dont-discover' => ['*']]])" => "new \\Illuminate\\Foundation\\Application(\$config['laravel'])",
+    "Testbench::create(Testbench::applicationBasePath(), null, ['extra' => ['dont-discover' => ['*']]])" => 'new \\Illuminate\\Foundation\\Application(Testbench::applicationBasePath())',
 ];
-file_put_contents($trace, json_encode(['event' => 'acquired', ...$event], JSON_THROW_ON_ERROR).PHP_EOL, FILE_APPEND | LOCK_EX);
-PHP;
 
-$finally = <<<'PHP'
- finally {
-    file_put_contents($trace, json_encode(['event' => 'released', ...$event], JSON_THROW_ON_ERROR).PHP_EOL, FILE_APPEND | LOCK_EX);
-    flock($lock, LOCK_UN);
-    fclose($lock);
+foreach ($replacements as $old => $new) {
+    if (substr_count($source, $old) !== 1) {
+        throw new RuntimeException('Unexpected Larastan resolver; the experiment cannot be applied.');
+    }
+
+    $source = str_replace($old, $new, $source);
 }
-PHP;
-
-$source = str_replace("\ntry {\n", $lock."\n\ntry {\n", $source);
-$source = substr($source, 0, -2).'}'.$finally."\n";
 
 if (file_put_contents($path, $source) === false) {
-    throw new RuntimeException('Unable to write the experimental Larastan bootstrap.');
+    throw new RuntimeException('Unable to write the experimental resolver.');
+}
+
+$path = __DIR__.'/../../../vendor/laravel/framework/src/Illuminate/Foundation/ProviderRepository.php';
+$source = file_get_contents($path);
+$needle = "    public function shouldRecompile(\$manifest, \$providers)\n    {\n";
+if ($source === false || substr_count($source, $needle) !== 1) {
+    throw new RuntimeException('Unexpected provider repository; tracing cannot be applied.');
+}
+
+$trace = <<<'PHP'
+        $classes = array_column(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS), 'class');
+        $path = getenv('LARASTAN_EXPERIMENT_TRACE');
+        if (! is_string($path) || $path === '') {
+            throw new \RuntimeException('Missing experiment trace path.');
+        }
+        file_put_contents($path, json_encode([
+            'pid' => getmypid(),
+            'worker' => in_array('PHPStan\Parallel\WorkerRunner', $classes, true)
+                || in_array('PHPStan\Command\WorkerCommand', $classes, true),
+            'manifest' => $this->manifestPath,
+            'missing' => $manifest === null,
+            'recompile' => $manifest === null || $manifest['providers'] != $providers,
+        ], JSON_THROW_ON_ERROR).PHP_EOL, FILE_APPEND | LOCK_EX);
+PHP;
+
+if (file_put_contents($path, str_replace($needle, $needle.$trace."\n", $source)) === false) {
+    throw new RuntimeException('Unable to write the provider manifest trace.');
 }

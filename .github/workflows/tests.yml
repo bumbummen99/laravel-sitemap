@@ -154,7 +154,7 @@ jobs:
         if: runner.os != 'Windows'
         run: composer analyse
 
-      - name: Apply experimental Larastan bootstrap lock (Windows)
+      - name: Apply experimental Larastan resolver (Windows)
         if: runner.os == 'Windows'
         run: php .github/experiments/larastan-bootstrap/apply.php
 
