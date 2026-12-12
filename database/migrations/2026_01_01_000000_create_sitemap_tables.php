@@ -23,6 +23,10 @@ return new class extends Migration
             $table->string('model')->nullable();
             $table->string('model_key', 191)->nullable();
             $table->boolean('full')->default(false);
+            // An entry to re-render as a whole without changing any page date.
+            $table->string('entry_key', 64)->nullable();
+            // A deployment: re-render fixed entries, and entries listing models only if their fingerprint changed.
+            $table->boolean('deployment')->default(false);
             $table->timestamp('changed_at');
             // The build that claimed this change, or null while it waits for the next build.
             $table->char('batch', 32)->nullable();
@@ -111,6 +115,8 @@ return new class extends Migration
             $table->boolean('whole');
             $table->text('cursor')->nullable();
             $table->boolean('reserved')->default(false);
+            // The fingerprint of an entry rendered as a whole, stored once the build publishes.
+            $table->char('fingerprint', 64)->nullable();
         });
 
         // Chunks of entries being rendered, each by one worker at a time until its lease lapses.
@@ -152,10 +158,23 @@ return new class extends Migration
             // The cache publication of the revision, so a lost cache pointer is restored without re-assembly.
             $table->string('publication')->nullable();
         });
+
+        // The fingerprint each entry was last rendered as a whole with.
+        Schema::create('sitemap_entry_fingerprints', function (Blueprint $table): void {
+            $table->string('entry_key', 64)->primary();
+            $table->char('fingerprint', 64);
+        });
+
+        Schema::create('sitemap_deployment', function (Blueprint $table): void {
+            $table->unsignedTinyInteger('id')->primary();
+            $table->timestamp('deployed_at');
+        });
     }
 
     public function down(): void
     {
+        Schema::dropIfExists('sitemap_deployment');
+        Schema::dropIfExists('sitemap_entry_fingerprints');
         Schema::dropIfExists('sitemap_snapshots');
         Schema::dropIfExists('sitemap_staged_urls');
         Schema::dropIfExists('sitemap_build_chunks');
