@@ -5,6 +5,7 @@ on:
     branches:
       - master
       - '*.x'
+      - experiment/larastan-windows-bootstrap
   pull_request:
 
 permissions:
@@ -153,10 +154,19 @@ jobs:
         if: runner.os != 'Windows'
         run: composer analyse
 
-      # Temporary: remove once Larastan isolates manifest caches per worker (see phpstan.windows.neon.dist).
-      - name: PHPStan (Windows)
+      - name: Apply experimental Larastan bootstrap lock (Windows)
         if: runner.os == 'Windows'
-        run: composer analyse -- --configuration=phpstan.windows.neon.dist
+        run: php .github/experiments/larastan-bootstrap/apply.php
+
+      - name: PHPStan with parallel workers (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          LARASTAN_EXPERIMENT_TRACE: ${{ runner.temp }}/larastan-matrix-trace.jsonl
+        run: |
+          set -e
+          composer analyse -- --configuration=.github/experiments/larastan-bootstrap/phpstan.neon
+          php .github/experiments/larastan-bootstrap/verify.php
 
       - name: Test Suite
         if: runner.os != 'Windows'
