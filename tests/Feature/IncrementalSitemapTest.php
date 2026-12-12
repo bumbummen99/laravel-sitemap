@@ -3,12 +3,15 @@
 declare(strict_types=1);
 
 use Illuminate\Cache\Events\WritingKey;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Auth\User;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Route;
+use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
@@ -149,4 +152,86 @@ it('maps a change of a related model to the listed models it outdates', function
     Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->last());
 
     expect($this->renderedKeys)->toBe([['2', '3']]);
+});
+
+/** Publish the posts entry beside a fixed entry, which deployments always re-render. */
+function publishBesideFixedEntry(): void
+{
+    $fixed = new class extends SitemapEntry
+    {
+        public function modificationPage(): ?string
+        {
+            return null;
+        }
+
+        public function getUrl(): string
+        {
+            return 'https://example.test/about';
+        }
+    };
+    config([
+        'laravel-sitemap.entries' => [...config('laravel-sitemap.entries'), $fixed::class],
+        'laravel-sitemap.deployment_baseline' => true,
+    ]);
+    SitemapChanges::requestFullRebuild();
+    Bus::dispatchNow(new GenerateSitemap);
+    test()->renderedKeys = [];
+}
+
+/** @return list<string> */
+function modelQueriesDuring(Closure $generate): array
+{
+    $queries = [];
+    DB::listen(static function (QueryExecuted $query) use (&$queries): void {
+        if (str_contains($query->sql, 'sitemap_test_models')) {
+            $queries[] = $query->sql;
+        }
+    });
+
+    $generate();
+
+    return $queries;
+}
+
+it('re-renders fixed entries on deployment without querying the models of unchanged model entries', function (): void {
+    publishBesideFixedEntry();
+    $this->travelTo(Carbon::parse('2026-02-01 UTC'));
+
+    $queries = modelQueriesDuring(function (): void {
+        $this->artisan('sitemap:generate', ['--deployment' => true])->assertSuccessful();
+        Bus::dispatchNow(new GenerateSitemap);
+    });
+
+    expect($queries)->toBe([])
+        ->and($this->renderedKeys)->toBe([]);
+    $this->get('/sitemap_2.xml')->assertOk()
+        ->assertSee('https://example.test/about', false)
+        ->assertSee('<lastmod>2026-02-01T00:00:00+00:00</lastmod>', false);
+});
+
+it('re-renders an entry listing models on deployment only when its code fingerprint changed', function (): void {
+    publishBesideFixedEntry();
+    Route::get('/blog/{post}', static fn (): string => '')->name('blog.post');
+    app('router')->getRoutes()->refreshNameLookups();
+
+    $this->artisan('sitemap:generate', ['--deployment' => true])->assertSuccessful();
+    Bus::dispatchNow(new GenerateSitemap);
+    $this->artisan('sitemap:generate', ['--deployment' => true])->assertSuccessful();
+    Bus::dispatchNow(new GenerateSitemap);
+
+    expect($this->renderedKeys)->toBe([null]);
+});
+
+it('re-renders only the requested entry without changing its page date', function (): void {
+    $page = DB::table('sitemap_page_modifications')->where('page', 'posts')->first();
+
+    $this->travelTo(Carbon::parse('2026-02-01 UTC'));
+    $this->artisan('sitemap:generate', ['--entry' => [config('laravel-sitemap.entries')[0]]])->assertSuccessful();
+    Bus::dispatchNow(new GenerateSitemap);
+
+    expect($this->renderedKeys)->toBe([null])
+        ->and(DB::table('sitemap_page_modifications')->where('page', 'posts')->first())->toEqual($page);
+    $this->artisan('sitemap:generate', ['--entry' => ['App\\Missing']])
+        ->expectsOutput('The sitemap entry [App\\Missing] is not configured.')
+        ->assertFailed();
 });
