@@ -10,6 +10,7 @@ use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 
 class SitemapDeployment
 {
+    /** Record the deployment date and request the rebuild a deployment needs. */
     public static function requestRebuild(): void
     {
         $connection = DB::connection();
@@ -21,7 +22,7 @@ class SitemapDeployment
                 ['deployed_at'],
             );
 
-            SitemapChanges::requestFullRebuild();
+            SitemapChanges::requestDeploymentRebuild();
         });
     }
 

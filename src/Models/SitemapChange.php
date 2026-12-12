@@ -55,6 +55,29 @@ class SitemapChange extends Model
         }
     }
 
+    /**
+     * Request re-rendering entries without changing any page date: those a deployment outdates,
+     * and the given entries as a whole.
+     *
+     * @param  list<string>  $entryKeys
+     */
+    public static function recordRebuild(string $connection, bool $deployment, array $entryKeys = []): void
+    {
+        $changedAt = Carbon::now()->toDateTimeString();
+        $rows = array_map(
+            static fn (string $entryKey): array => ['entry_key' => $entryKey, 'deployment' => false, 'full' => false, 'changed_at' => $changedAt],
+            array_values(array_unique($entryKeys)),
+        );
+
+        if ($deployment) {
+            $rows[] = ['entry_key' => null, 'deployment' => true, 'full' => false, 'changed_at' => $changedAt];
+        }
+
+        foreach (array_chunk($rows, self::INSERT_BATCH_SIZE) as $batch) {
+            self::on($connection)->insert($batch);
+        }
+    }
+
     public static function hasPending(): bool
     {
         return self::query()->useWritePdo()->exists();
@@ -227,13 +250,18 @@ class SitemapChange extends Model
         }
 
         $items = [];
+        $deployment = false;
+        $entryKeys = [];
 
         if (! $isFull) {
             $wholePages = self::wholePages($batch);
             $items = array_fill_keys($wholePages, null) + self::changedItems($batch, $wholePages);
+            $deployment = self::query()->toBase()->useWritePdo()->where('batch', $batch)->where('deployment', true)->exists();
+            $entryKeys = array_values(array_map(strval(...), self::query()->toBase()->useWritePdo()->where('batch', $batch)
+                ->whereNotNull('entry_key')->distinct()->pluck('entry_key')->all()));
         }
 
-        return SitemapChangeBatch::claimed($batch, $changes, $isFull, $pages, $items);
+        return SitemapChangeBatch::claimed($batch, $changes, $isFull, $pages, $items, $deployment, $entryKeys);
     }
 
     /**

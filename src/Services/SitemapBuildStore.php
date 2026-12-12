@@ -48,6 +48,7 @@ class SitemapBuildStore
      * @param  non-empty-list<string>  $entryKeys
      * @param  list<string>  $removedEntryKeys
      * @param  array<string, RenderScope>  $pending  What to render of each outdated entry.
+     * @param  array<string, string>  $fingerprints  Of the entries rendered as a whole, by key.
      */
     public function start(
         Connection $connection,
@@ -59,8 +60,9 @@ class SitemapBuildStore
         bool $relayout,
         ?string $changeMarker,
         array $pending,
+        array $fingerprints,
     ): ?SitemapBuild {
-        return $connection->transaction(function () use ($connection, $capture, $revision, $entryKeys, $options, $removedEntryKeys, $relayout, $changeMarker, $pending): ?SitemapBuild {
+        return $connection->transaction(function () use ($connection, $capture, $revision, $entryKeys, $options, $removedEntryKeys, $relayout, $changeMarker, $pending, $fingerprints): ?SitemapBuild {
             $snapshot = SitemapSnapshot::row($entryKeys, $options, 0);
             $started = $connection->table('sitemap_builds')->insertOrIgnore([
                 'id' => self::ID,
@@ -80,7 +82,11 @@ class SitemapBuildStore
             }
 
             foreach ($pending as $entryKey => $scope) {
-                $connection->table('sitemap_build_entries')->insert(['entry_key' => $entryKey, 'whole' => $scope->isWhole()]);
+                $connection->table('sitemap_build_entries')->insert([
+                    'entry_key' => $entryKey,
+                    'whole' => $scope->isWhole(),
+                    'fingerprint' => $scope->isWhole() ? ($fingerprints[$entryKey] ?? null) : null,
+                ]);
 
                 foreach (array_chunk($scope->keys ?? [], self::WRITE_BATCH_SIZE) as $keys) {
                     $connection->table('sitemap_build_keys')->insert(array_map(
@@ -110,9 +116,37 @@ class SitemapBuildStore
             ->update(['changed' => true, 'publication' => $publication?->value]);
     }
 
-    /** Remove the locked build once it published. */
-    public function finish(Connection $connection): void
+    /**
+     * The fingerprint each entry was last rendered as a whole with.
+     *
+     * @return array<string, string>
+     */
+    public function fingerprints(Connection $connection): array
     {
+        return $connection->table('sitemap_entry_fingerprints')->useWritePdo()->pluck('fingerprint', 'entry_key')
+            ->map(strval(...))->all();
+    }
+
+    /**
+     * Remove the locked build once it published, keeping the fingerprints of the entries it
+     * rendered as a whole and dropping those of entries no longer configured.
+     *
+     * @param  list<string>  $removedEntryKeys
+     */
+    public function finish(Connection $connection, array $removedEntryKeys = []): void
+    {
+        $rendered = $connection->table('sitemap_build_entries')->whereNotNull('fingerprint')->get(['entry_key', 'fingerprint'])
+            ->map(static fn (stdClass $row): array => ['entry_key' => (string) $row->entry_key, 'fingerprint' => (string) $row->fingerprint])
+            ->all();
+
+        if ($rendered !== []) {
+            $connection->table('sitemap_entry_fingerprints')->upsert($rendered, ['entry_key'], ['fingerprint']);
+        }
+
+        foreach (array_chunk($removedEntryKeys, self::WRITE_BATCH_SIZE) as $keys) {
+            $connection->table('sitemap_entry_fingerprints')->whereIn('entry_key', $keys)->delete();
+        }
+
         $connection->table('sitemap_build_chunks')->delete();
         $connection->table('sitemap_build_keys')->delete();
         $connection->table('sitemap_build_entries')->delete();
