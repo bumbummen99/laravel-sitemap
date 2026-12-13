@@ -350,7 +350,13 @@ On cold start, model timestamps cannot reconstruct earlier deletions or unpublis
 
 ### Filament Media Library
 
-With [Filament Media Library](https://filamentphp.com/plugins/ralphjsmit-media-library-manager)'s default `MediaLibraryItemDriver`, every file is a `MediaLibraryItem` owned by the library rather than the record. Install the companion package [skyraptor/laravel-sitemap-filament-media-library](https://github.com/bumbummen99/laravel-sitemap-filament-media-library) and set `MediaLibraryItem::class` as the media owner. It indexes which records show which library items, read from their `MediaPicker` columns and `RichEditor` content, so a changed item re-renders only those records.
+With [Filament Media Library](https://filamentphp.com/plugins/ralphjsmit-media-library-manager)'s default `MediaLibraryItemDriver`, every file is a `MediaLibraryItem` owned by the library rather than the record. Install the [companion package](https://github.com/bumbummen99/laravel-sitemap-filament-media-library) and set `MediaLibraryItem::class` as the media owner. It indexes which records show which library items, read from their `MediaPicker` columns and `RichEditor` content, so a changed item re-renders only those records.
+
+After configuring Filament Media Library Pro's Composer repository and credentials as described in the companion's installation guide, install its beta:
+
+```bash
+composer require "skyraptor/laravel-sitemap:dev-feat/sitemap-change-strategies" "skyraptor/laravel-sitemap-filament-media-library:0.1.0-beta.1"
+```
 
 ## Changelog
 
@@ -366,7 +372,7 @@ Please review [our security policy](.github/SECURITY.md) on how to report securi
 
 ## Credits
 
-- [Patrick Henninger](https://github.com/skyraptor)
+- [Patrick Henninger](https://github.com/bumbummen99)
 - [All Contributors](../../contributors)
 
 ## License

@@ -13,6 +13,7 @@
         {
             "name": "Patrick Henninger",
             "email": "privat@skyraptor.eu",
+            "homepage": "https://github.com/bumbummen99",
             "role": "Developer"
         }
     ],
@@ -34,6 +35,7 @@
         "spatie/laravel-settings": "^3.10.2"
     },
     "suggest": {
+        "skyraptor/laravel-sitemap-filament-media-library": "0.1.0-beta.1 for the optional Filament Media Library Pro integration",
         "spatie/laravel-medialibrary": "^11.21 for the optional media tracking integration",
         "spatie/laravel-settings": "^3.10.2 for the optional tracked settings integration"
     },
