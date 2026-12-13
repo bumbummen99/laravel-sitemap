@@ -19,7 +19,7 @@ abstract class SitemapEntrySource implements GroupedSitemapEntry, HasChangeStrat
     /** The group of child sitemaps listing the entry's URLs, e.g. 'pages'; null shares the size-based ones. */
     public ?string $sitemapGroup = null;
 
-    /** @var WeakMap<Url, string|null>|null The group of each URL this entry created, by model. */
+    /** @var WeakMap<Url, string>|null The group of each URL this entry created, by model. */
     private ?WeakMap $urlGroups = null;
 
     public ?float $priority = null;
@@ -49,8 +49,21 @@ abstract class SitemapEntrySource implements GroupedSitemapEntry, HasChangeStrat
 
         // Customizers can replace the tag, but the entry still owns its lastmod.
         $url = $this->applyLastModificationDate($this->customizeUrl($url, $model), $lastModificationDate);
-        $this->urlGroups ??= new WeakMap;
-        $this->urlGroups[$url] = $model === null ? $this->sitemapGroup : $this->sitemapGroupFor($model);
+        $group = $model === null ? $this->sitemapGroup : $this->sitemapGroupFor($model);
+
+        if ($group === null) {
+            if ($this->urlGroups !== null) {
+                unset($this->urlGroups[$url]);
+            }
+        } else {
+            if ($this->urlGroups === null) {
+                /** @var WeakMap<Url, string> $groups */
+                $groups = new WeakMap;
+                $this->urlGroups = $groups;
+            }
+
+            $this->urlGroups[$url] = $group;
+        }
 
         return $url;
     }

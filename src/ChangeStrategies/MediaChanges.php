@@ -21,6 +21,11 @@ final readonly class MediaChanges implements ChangeStrategy
      */
     public function __construct(private string $owner, private ?Closure $usesAny = null)
     {
+        self::validateOwner($owner);
+    }
+
+    private static function validateOwner(string $owner): void
+    {
         if (! is_subclass_of($owner, Model::class)) {
             throw new InvalidArgumentException('A media change strategy owner must be an Eloquent model class.');
         }
