@@ -6,6 +6,7 @@ namespace SkyRaptor\LaravelSitemap\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use RuntimeException;
+use SkyRaptor\LaravelSitemap\Services\PublicationId;
 use SkyRaptor\LaravelSitemap\Services\SitemapRenderOptions;
 
 /**
@@ -16,6 +17,7 @@ use SkyRaptor\LaravelSitemap\Services\SitemapRenderOptions;
  * @property string $entry_keys
  * @property string $render_options
  * @property int $revision
+ * @property string|null $publication
  */
 class SitemapSnapshot extends Model
 {
@@ -64,5 +66,11 @@ class SitemapSnapshot extends Model
     public function renderOptions(): SitemapRenderOptions
     {
         return SitemapRenderOptions::fromSnapshot(json_decode($this->render_options, true, flags: JSON_THROW_ON_ERROR));
+    }
+
+    /** The publication naming this revision's files, or null when none was committed. */
+    public function publicationId(): ?PublicationId
+    {
+        return PublicationId::parse($this->publication);
     }
 }

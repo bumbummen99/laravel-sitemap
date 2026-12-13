@@ -7,28 +7,24 @@ namespace SkyRaptor\LaravelSitemap\Entries;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use SkyRaptor\LaravelSitemap\Concerns\TracksSitemapEntryChanges;
-use SkyRaptor\LaravelSitemap\Contracts\TrackedSitemapEntry;
+use SkyRaptor\LaravelSitemap\Contracts\GroupedSitemapEntry;
+use SkyRaptor\LaravelSitemap\Contracts\HasChangeStrategies;
 use Spatie\Sitemap\Tags\Url;
+use WeakMap;
 
-abstract class SitemapEntrySource implements TrackedSitemapEntry
+abstract class SitemapEntrySource implements GroupedSitemapEntry, HasChangeStrategies
 {
     use TracksSitemapEntryChanges;
+
+    /** The group of child sitemaps listing the entry's URLs, e.g. 'pages'; null shares the size-based ones. */
+    public ?string $sitemapGroup = null;
+
+    /** @var WeakMap<Url, string>|null The group of each URL this entry created, by model. */
+    private ?WeakMap $urlGroups = null;
 
     public ?float $priority = null;
 
     public ?string $changeFrequency = Url::CHANGE_FREQUENCY_MONTHLY;
-
-    /** @param list<int|string> $ids */
-    public function usesAnyMedia(array $ids): bool
-    {
-        foreach ($ids as $id) {
-            if ($this->usesMedia($id)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
 
     protected function createUrl(
         string $location,
@@ -52,7 +48,38 @@ abstract class SitemapEntrySource implements TrackedSitemapEntry
         }
 
         // Customizers can replace the tag, but the entry still owns its lastmod.
-        return $this->applyLastModificationDate($this->customizeUrl($url, $model), $lastModificationDate);
+        $url = $this->applyLastModificationDate($this->customizeUrl($url, $model), $lastModificationDate);
+        $group = $model === null ? $this->sitemapGroup : $this->sitemapGroupFor($model);
+
+        if ($group === null) {
+            if ($this->urlGroups !== null) {
+                unset($this->urlGroups[$url]);
+            }
+        } else {
+            if ($this->urlGroups === null) {
+                /** @var WeakMap<Url, string> $groups */
+                $groups = new WeakMap;
+                $this->urlGroups = $groups;
+            }
+
+            $this->urlGroups[$url] = $group;
+        }
+
+        return $url;
+    }
+
+    final public function sitemapGroup(Url $url): ?string
+    {
+        return $this->urlGroups !== null && $this->urlGroups->offsetExists($url) ? $this->urlGroups[$url] : $this->sitemapGroup;
+    }
+
+    /**
+     * The group of child sitemaps listing the model's URLs, e.g. one per publication day:
+     * 'posts-'.$model->published_at->format('Y-m-d'). Defaults to the entry's group.
+     */
+    protected function sitemapGroupFor(Model $model): ?string
+    {
+        return $this->sitemapGroup;
     }
 
     private function applyLastModificationDate(Url $url, ?CarbonInterface $lastModificationDate): Url

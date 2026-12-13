@@ -1,0 +1,120 @@
+<?php
+
+declare(strict_types=1);
+
+namespace SkyRaptor\LaravelSitemap\ChangeStrategies;
+
+use Closure;
+use Illuminate\Database\Eloquent\Model;
+use InvalidArgumentException;
+use SkyRaptor\LaravelSitemap\Contracts\EventDrivenStrategy;
+
+/**
+ * Re-renders the URLs of changed models, or the whole entry, when the listed models are created,
+ * updated or deleted. A media change of a configured media owner counts as its update.
+ */
+final readonly class EloquentModelChanges implements EventDrivenStrategy
+{
+    private const array EVENTS = ['created', 'updated', 'deleted'];
+
+    /** @var list<class-string<Model>> */
+    private array $models;
+
+    /** @var list<'created'|'updated'|'deleted'> */
+    private array $events;
+
+    /**
+     * @param  list<mixed>  $models
+     * @param  list<mixed>  $events
+     * @param  (Closure(Model, 'created'|'updated'|'deleted'): bool)|null  $when  Ignores model events it rejects; bulk changes recorded with modelsChanged() always apply.
+     */
+    public function __construct(
+        array $models,
+        array $events = self::EVENTS,
+        private bool $wholeEntry = false,
+        private ?Closure $when = null,
+    ) {
+        if ($models === [] || $events === []) {
+            throw new InvalidArgumentException('Eloquent change strategies require models and events.');
+        }
+
+        $validatedModels = [];
+
+        foreach ($models as $model) {
+            if (! is_string($model) || ! is_a($model, Model::class, true)) {
+                throw new InvalidArgumentException('Eloquent change strategy models must be Eloquent model class names.');
+            }
+
+            $validatedModels[] = $model;
+        }
+
+        $validatedEvents = [];
+
+        foreach ($events as $event) {
+            if (! is_string($event) || ! in_array($event, self::EVENTS, true)) {
+                throw new InvalidArgumentException('Eloquent change strategy events must be created, updated, or deleted.');
+            }
+
+            $validatedEvents[] = $event;
+        }
+
+        $this->models = array_values(array_unique($validatedModels));
+        $this->events = array_values(array_unique($validatedEvents));
+    }
+
+    /** The filter is code of the entry, so its source fingerprint already covers it. */
+    public function key(): string
+    {
+        $models = $this->models;
+        $events = $this->events;
+        sort($models);
+        sort($events);
+
+        return 'eloquent:'.hash('sha256', json_encode([$models, $events, $this->wholeEntry], JSON_THROW_ON_ERROR));
+    }
+
+    /** @return list<class-string<Model>> */
+    public function models(): array
+    {
+        return $this->models;
+    }
+
+    /** @return list<'created'|'updated'|'deleted'> */
+    public function events(): array
+    {
+        return $this->events;
+    }
+
+    public function affectsWholeEntry(): bool
+    {
+        return $this->wholeEntry;
+    }
+
+    /**
+     * @param  'created'|'updated'|'deleted'  $event
+     * @return list<int|string>|null
+     */
+    public function affectedKeys(Model $model, string $event): ?array
+    {
+        if ($this->when !== null && ! ($this->when)($model, $event)) {
+            return [];
+        }
+
+        if ($this->wholeEntry) {
+            return null;
+        }
+
+        $keys = [];
+
+        // A changed primary key outdates the URLs rendered for the old key too.
+        foreach ([$model->getKey(), $model->getOriginal($model->getKeyName())] as $key) {
+            if (is_int($key) || (is_string($key) && $key !== '')) {
+                $keys[] = $key;
+            }
+        }
+
+        $keys = array_values(array_unique($keys));
+
+        return $keys === [] ? null : $keys;
+    }
+}

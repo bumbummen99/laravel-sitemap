@@ -12,7 +12,7 @@ use Throwable;
 /**
  * @internal Counts a deadlock or lock wait timeout while acquiring as contention, so blocking
  * callers try again instead of failing, and retries releasing. Laravel's database lock can hit
- * both when many processes contend for one lock, such as every frontend restoring at once.
+ * both when many processes contend for one lock, such as every request trying to build at once.
  */
 final class ContentionTolerantLock extends Lock
 {

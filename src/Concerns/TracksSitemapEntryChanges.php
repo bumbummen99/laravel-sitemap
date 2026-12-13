@@ -9,11 +9,14 @@ use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use LogicException;
+use SkyRaptor\LaravelSitemap\Contracts\ChangeStrategy;
+use SkyRaptor\LaravelSitemap\Contracts\HasChangeStrategies;
 use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Models\PageModification;
 use SkyRaptor\LaravelSitemap\Models\SitemapDeployment;
-use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
+use SkyRaptor\LaravelSitemap\Services\SitemapEntries;
 
+/** @phpstan-require-implements HasChangeStrategies */
 trait TracksSitemapEntryChanges
 {
     public function modificationPage(): ?string
@@ -21,26 +24,10 @@ trait TracksSitemapEntryChanges
         return null;
     }
 
-    /** @return list<class-string<Model>> */
-    public function trackedModels(): array
+    /** @return list<ChangeStrategy> */
+    public function changeStrategies(): array
     {
         return [];
-    }
-
-    /** @return list<class-string> */
-    public function trackedSettings(): array
-    {
-        return [];
-    }
-
-    public function usesMedia(int|string $id): bool
-    {
-        return false;
-    }
-
-    public function shouldTrackModelChange(Model $model, string $event): bool
-    {
-        return true;
     }
 
     /**
@@ -66,7 +53,7 @@ trait TracksSitemapEntryChanges
     private function latestTrackedModelModification(): ?CarbonInterface
     {
         $latest = null;
-        $models = app(LaravelSitemap::class)->modelsForEntry($this);
+        $models = app(SitemapEntries::class)->models($this);
         $queriesByModel = $this->trackedModelQueriesByModel($models);
 
         foreach ($models as $model) {

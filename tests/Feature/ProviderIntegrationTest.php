@@ -14,13 +14,18 @@ use Illuminate\Support\Facades\Schema;
 use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
+use SkyRaptor\LaravelSitemap\ChangeStrategies\EloquentModelChanges;
+use SkyRaptor\LaravelSitemap\Contracts\MediaUsageIndex;
 use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Facades\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
+use SkyRaptor\LaravelSitemap\Tests\Fixtures\MediaPost;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapPostsEntry;
+use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\TrackedFilamentReorderPage;
+use SkyRaptor\LaravelSitemap\Tests\Fixtures\UntrackedMediaOwner;
 use SkyRaptor\LaravelSitemap\Tests\TestCase;
 
 class ProviderIntegrationTest extends TestCase
@@ -114,6 +119,22 @@ class ProviderIntegrationTest extends TestCase
         Queue::assertPushed(GenerateSitemap::class);
     }
 
+    public function test_an_entry_may_also_list_a_shared_model_itself(): void
+    {
+        Queue::fake([GenerateSitemap::class]);
+        config([
+            'laravel-sitemap.entries' => [SitemapTestEntry::class],
+            'laravel-sitemap.shared.models' => [SitemapTestModel::class],
+        ]);
+
+        $saved = SitemapTestModel::query()->create(['published' => true]);
+
+        $this->assertSame(
+            [['page' => 'test', 'model' => SitemapTestModel::class, 'model_key' => (string) $saved->getKey()]],
+            DB::table('sitemap_changes')->get(['page', 'model', 'model_key'])->map(fn (object $change): array => (array) $change)->all(),
+        );
+    }
+
     public function test_filament_reordering_records_the_reordered_models(): void
     {
         Queue::fake([GenerateSitemap::class]);
@@ -162,6 +183,42 @@ class ProviderIntegrationTest extends TestCase
         $this->assertDatabaseCount('sitemap_changes', 0);
     }
 
+    public function test_a_media_change_refreshes_the_records_a_media_usage_index_finds(): void
+    {
+        Queue::fake([GenerateSitemap::class]);
+        $index = new class implements MediaUsageIndex
+        {
+            /** @var list<array{string, list<int|string>}> */
+            public array $lookups = [];
+
+            public function recordsShowing(string $owner, array $keys): array
+            {
+                $this->lookups[] = [$owner, $keys];
+
+                return [SitemapTestModel::class => [7]];
+            }
+        };
+        $this->app->instance('test.media-usage-index', $index);
+        $this->app->tag(['test.media-usage-index'], MediaUsageIndex::class);
+
+        LaravelSitemap::ownerMediaChanged(MediaPost::class, [3]);
+
+        $this->assertSame([[MediaPost::class, [3]]], $index->lookups);
+        $this->assertDatabaseHas('sitemap_changes', ['page' => 'posts', 'model' => SitemapTestModel::class, 'model_key' => '7']);
+    }
+
+    public function test_an_untracked_media_change_without_media_usage_indexes_runs_no_queries(): void
+    {
+        $queries = 0;
+        DB::listen(function () use (&$queries): void {
+            $queries++;
+        });
+
+        LaravelSitemap::ownerMediaChanged(UntrackedMediaOwner::class, [3]);
+
+        $this->assertSame(0, $queries);
+    }
+
     public function test_a_deployment_supplies_a_baseline_without_overwriting_recorded_page_changes(): void
     {
         Queue::fake([GenerateSitemap::class]);
@@ -177,9 +234,9 @@ class ProviderIntegrationTest extends TestCase
                 return 'https://example.test/';
             }
 
-            public function trackedModels(): array
+            public function changeStrategies(): array
             {
-                return [SitemapTestModel::class];
+                return [new EloquentModelChanges([SitemapTestModel::class])];
             }
         };
         config(['laravel-sitemap.entries' => [$entry::class], 'laravel-sitemap.deployment_baseline' => true]);
@@ -217,11 +274,11 @@ class ProviderIntegrationTest extends TestCase
         $model = SitemapTestModel::withoutEvents(fn () => SitemapTestModel::query()->create(['published' => false]));
         Queue::fake([GenerateSitemap::class]);
 
-        $model->increment('published');
+        $model->increment('views');
         Queue::assertNotPushed(GenerateSitemap::class);
 
         DB::transaction(function () use ($model): void {
-            $model->decrement('published');
+            $model->decrement('views');
             Queue::assertNotPushed(GenerateSitemap::class);
         });
 

@@ -7,16 +7,20 @@ namespace SkyRaptor\LaravelSitemap\Services;
 use Carbon\CarbonInterface;
 use LogicException;
 use RuntimeException;
+use SkyRaptor\LaravelSitemap\Contracts\DeploymentStrategy;
+use SkyRaptor\LaravelSitemap\Contracts\GroupedSitemapEntry;
 use SkyRaptor\LaravelSitemap\Contracts\KeyedSitemapEntry;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use Spatie\Sitemap\Tags\Url;
 
 /**
- * @phpstan-type RenderedUrl array{item_key: string, url_hash: string, xml: string, xml_hash: string, bytes: int}
+ * @phpstan-type RenderedUrl array{item_key: string, url_hash: string, xml: string, xml_hash: string, bytes: int, file_group: string}
  */
 class SitemapRenderer
 {
     private const string FRAGMENT_MARKER = '<!-- sitemap URL fragments -->';
+
+    public function __construct(private readonly SitemapEntries $entries) {}
 
     /**
      * Render the URL fragments of each of the entry's models by key, each URL once per model.
@@ -28,22 +32,46 @@ class SitemapRenderer
      */
     public function renderItems(SitemapEntry $entry, ?array $keys = null, ?string $afterKey = null, ?string $untilKey = null): iterable
     {
+        $deployedAt = $this->deployedAt($entry);
         $items = $entry instanceof KeyedSitemapEntry ? $entry->urlsByItem($keys, $afterKey, $untilKey) : ['' => $entry->urls()];
 
         foreach ($items as $key => $urls) {
-            yield (string) $key => $this->renderUrls($entry, self::itemKey((string) $key), $urls);
+            yield (string) $key => $this->renderUrls($entry, self::itemKey((string) $key), $urls, $deployedAt);
         }
+    }
+
+    /** The latest change its deployment strategies report, which every URL of the entry reflects. */
+    private function deployedAt(SitemapEntry $entry): ?CarbonInterface
+    {
+        $latest = null;
+
+        foreach ($this->entries->strategiesOf($entry, DeploymentStrategy::class) as $strategy) {
+            $modifiedAt = $strategy->lastModifiedAt($entry::class);
+
+            if ($modifiedAt !== null && ($latest === null || $modifiedAt->greaterThan($latest))) {
+                $latest = $modifiedAt;
+            }
+        }
+
+        return $latest;
     }
 
     /**
      * @param  iterable<Url>  $urls
      * @return iterable<RenderedUrl>
      */
-    private function renderUrls(SitemapEntry $entry, string $itemKey, iterable $urls): iterable
+    private function renderUrls(SitemapEntry $entry, string $itemKey, iterable $urls, ?CarbonInterface $deployedAt): iterable
     {
         $rendered = [];
 
         foreach ($urls as $tag) {
+            // Asked before the tag may be cloned below, so entries can look up the tag they created.
+            $group = SitemapGroup::parse($entry instanceof GroupedSitemapEntry ? $entry->sitemapGroup($tag) : null, $entry::class);
+
+            if ($deployedAt !== null && ($tag->lastModificationDate === null || $deployedAt->greaterThan($tag->lastModificationDate))) {
+                $tag = (clone $tag)->setLastModificationDate($deployedAt);
+            }
+
             $urlHash = hash('xxh128', $tag->url);
 
             if (isset($rendered[$urlHash])) {
@@ -59,7 +87,7 @@ class SitemapRenderer
 
             $xml = '    '.$xml."\n";
 
-            yield ['item_key' => $itemKey, 'url_hash' => $urlHash, 'xml' => $xml, 'xml_hash' => hash('xxh128', $xml), 'bytes' => strlen($xml)];
+            yield ['item_key' => $itemKey, 'url_hash' => $urlHash, 'xml' => $xml, 'xml_hash' => hash('xxh128', $xml), 'bytes' => strlen($xml), 'file_group' => $group];
         }
     }
 
@@ -94,21 +122,15 @@ class SitemapRenderer
         return $sitemap;
     }
 
-    /** @param array<int, CarbonInterface> $sitemaps The modification time of each child sitemap, by number. */
+    /** @param list<array{url: string, lastModified: CarbonInterface}> $sitemaps The URL and modification time of each child sitemap. */
     public function assembleIndex(array $sitemaps, SitemapRenderOptions $options): TemporarySitemapStream
     {
         if (count($sitemaps) > SitemapRenderOptions::MAX_SITEMAP_ITEMS) {
             throw new LogicException('A sitemap index cannot contain more than 50000 child sitemaps.');
         }
 
-        $entries = [];
-
-        foreach ($sitemaps as $number => $modifiedAt) {
-            $entries[] = ['url' => $options->chunkUrl($number), 'lastModified' => $modifiedAt];
-        }
-
         $index = $this->addStylesheet(
-            $this->renderView('laravel-sitemap::sitemapindex', ['sitemaps' => $entries]),
+            $this->renderView('laravel-sitemap::sitemapindex', ['sitemaps' => $sitemaps]),
             $options->stylesheetUrl,
         );
 

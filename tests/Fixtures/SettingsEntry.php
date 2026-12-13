@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Tests\Fixtures;
 
+use SkyRaptor\LaravelSitemap\ChangeStrategies\SettingsChanges;
 use SkyRaptor\LaravelSitemap\Concerns\TracksSitemapEntryChanges;
-use SkyRaptor\LaravelSitemap\Contracts\TrackedSitemapEntry;
+use SkyRaptor\LaravelSitemap\Contracts\HasChangeStrategies;
 use Spatie\Sitemap\Tags\Url;
 
-class SettingsEntry implements TrackedSitemapEntry
+class SettingsEntry implements HasChangeStrategies
 {
     use TracksSitemapEntryChanges;
 
@@ -17,10 +18,9 @@ class SettingsEntry implements TrackedSitemapEntry
         return 'settings-page';
     }
 
-    /** @return list<class-string<FixtureSettings>> */
-    public function trackedSettings(): array
+    public function changeStrategies(): array
     {
-        return [FixtureSettings::class];
+        return [new SettingsChanges([FixtureSettings::class])];
     }
 
     /** @return iterable<Url> */

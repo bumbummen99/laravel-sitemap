@@ -5,34 +5,68 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Support;
 
 use Illuminate\Database\Connection;
-use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
+use Illuminate\Database\Eloquent\Model;
+use SkyRaptor\LaravelSitemap\Services\SitemapDependencies;
 
 use function Illuminate\Support\defer;
 
 /** @internal */
 class DeferredMediaChanges
 {
-    /** @var array<array-key, int|string> */
-    private array $ids = [];
+    /** @var array<class-string<Model>, array<array-key, int|string>> Owner keys whose media changed, per owner class. */
+    private array $media = [];
 
-    public function __construct(private readonly LaravelSitemap $sitemap) {}
+    /** @var array<class-string<Model>, array<array-key, int|string>> Owner keys whose own model changed, per owner class. */
+    private array $owners = [];
 
-    public function add(int|string $id, Connection $connection): void
+    private bool $scheduled = false;
+
+    public function __construct(private readonly SitemapDependencies $dependencies) {}
+
+    /** @param  class-string<Model>  $owner */
+    public function add(string $owner, int|string $ownerKey, Connection $connection): void
     {
-        $connection->afterCommit(function () use ($id): void {
-            if ($this->ids === []) {
-                defer($this->flush(...))->always();
-            }
-
-            $this->ids[(string) $id] = $id;
+        $connection->afterCommit(function () use ($owner, $ownerKey): void {
+            $this->media[$owner][(string) $ownerKey] = $ownerKey;
+            $this->schedule();
         });
+    }
+
+    /**
+     * The regular model listener already records the owner's own keyed changes.
+     *
+     * @param  class-string<Model>  $owner
+     */
+    public function addOwner(string $owner, int|string $ownerKey, Connection $connection): void
+    {
+        $connection->afterCommit(function () use ($owner, $ownerKey): void {
+            $this->owners[$owner][(string) $ownerKey] = $ownerKey;
+            $this->schedule();
+        });
+    }
+
+    private function schedule(): void
+    {
+        if (! $this->scheduled) {
+            $this->scheduled = true;
+            defer($this->flush(...))->always();
+        }
     }
 
     private function flush(): void
     {
-        $ids = array_values($this->ids);
-        $this->ids = [];
+        $media = $this->media;
+        $owners = $this->owners;
+        $this->media = [];
+        $this->owners = [];
+        $this->scheduled = false;
 
-        $this->sitemap->mediaItemsChanged($ids);
+        foreach ($media as $owner => $keys) {
+            $this->dependencies->recordMediaChanges($owner, array_values($keys));
+        }
+
+        foreach ($owners as $owner => $keys) {
+            $this->dependencies->recordMediaUserChanges($owner, array_values(array_diff_key($keys, $media[$owner] ?? [])));
+        }
     }
 }

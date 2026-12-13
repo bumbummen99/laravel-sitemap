@@ -24,7 +24,6 @@ final readonly class SitemapBuild
      * @param  string|null  $changeMarker  The last noted change, read before the changes were claimed.
      * @param  string|null  $entryKey  The entry the current step works on, if any.
      * @param  int  $cursor  The last row the current step processed.
-     * @param  PublicationId|null  $publication  Holds the files assembled so far.
      * @param  bool  $changed  Whether any child sitemap changed.
      */
     public function __construct(
@@ -39,7 +38,6 @@ final readonly class SitemapBuild
         public BuildStep $step,
         public ?string $entryKey,
         public int $cursor,
-        public ?PublicationId $publication,
         public bool $changed,
     ) {}
 
@@ -63,7 +61,6 @@ final readonly class SitemapBuild
             BuildStep::from((string) $row->step),
             $row->entry_key === null ? null : (string) $row->entry_key,
             (int) $row->cursor,
-            $row->publication === null ? null : new PublicationId((string) $row->publication),
             (bool) $row->changed,
         );
     }

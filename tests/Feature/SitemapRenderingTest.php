@@ -8,13 +8,16 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Schema;
+use SkyRaptor\LaravelSitemap\ChangeStrategies\FileModificationTime;
+use SkyRaptor\LaravelSitemap\ChangeStrategies\StaticTimestamp;
+use SkyRaptor\LaravelSitemap\Contracts\ChangeStrategy;
+use SkyRaptor\LaravelSitemap\Contracts\HasChangeStrategies;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry as SitemapEntryContract;
 use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Http\Controllers\SitemapController;
-use SkyRaptor\LaravelSitemap\Services\SitemapFiles;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 use SkyRaptor\LaravelSitemap\Services\SitemapRenderOptions;
-use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
+use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotStore;
 use SkyRaptor\LaravelSitemap\Services\TemporarySitemapStream;
 use Spatie\Sitemap\Tags\Url;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -23,7 +26,8 @@ beforeEach(function (): void {
     config(['laravel-sitemap.cache_store' => 'array']);
 });
 
-function renderSitemapEntry(SitemapEntryContract $entry): SitemapFiles
+/** @return array<string, string> */
+function renderSitemapEntry(SitemapEntryContract $entry): array
 {
     if (! Schema::hasTable('sitemap_urls')) {
         foreach (glob(__DIR__.'/../../database/migrations/*.php') ?: [] as $migration) {
@@ -36,7 +40,7 @@ function renderSitemapEntry(SitemapEntryContract $entry): SitemapFiles
 
     app(SitemapGenerator::class)->generate() ?? throw new RuntimeException('The sitemap was not published.');
 
-    return app(SitemapSnapshotCache::class)->cached()->files ?? throw new RuntimeException('The sitemap was not cached.');
+    return publishedSitemapXml();
 }
 
 function streamedSitemapHash(StreamedResponse $response): string
@@ -56,6 +60,95 @@ function streamedSitemapHash(StreamedResponse $response): string
 
     return hash_final($hash);
 }
+
+it('uses the latest static strategy date for a fixed URL', function (): void {
+    $entry = new class extends SitemapEntry
+    {
+        public function getUrl(): string
+        {
+            return 'https://example.test/static';
+        }
+
+        public function changeStrategies(): array
+        {
+            return [
+                new StaticTimestamp(Carbon::parse('2026-01-02 UTC')),
+                new StaticTimestamp(Carbon::parse('2026-01-04 UTC')),
+            ];
+        }
+    };
+
+    $files = renderSitemapEntry($entry);
+    $document = new SimpleXMLElement($files['sitemap.xml']);
+
+    expect((string) $document->url->lastmod)->toBe('2026-01-04T00:00:00+00:00');
+});
+
+it('applies deployment strategy dates to the URLs of custom entries', function (): void {
+    $entry = new class implements HasChangeStrategies
+    {
+        public function modificationPage(): ?string
+        {
+            return null;
+        }
+
+        public function getLastModificationDate(): ?CarbonInterface
+        {
+            return null;
+        }
+
+        public function changeStrategies(): array
+        {
+            return [new StaticTimestamp(Carbon::parse('2026-01-04 UTC'))];
+        }
+
+        public function urls(): iterable
+        {
+            yield Url::create('https://example.test/undated');
+            yield Url::create('https://example.test/older')->setLastModificationDate(Carbon::parse('2026-01-01 UTC'));
+            yield Url::create('https://example.test/newer')->setLastModificationDate(Carbon::parse('2026-01-09 UTC'));
+        }
+    };
+
+    $document = new SimpleXMLElement(renderSitemapEntry($entry)['sitemap.xml']);
+
+    expect(array_map(static fn (SimpleXMLElement $url): string => (string) $url->lastmod, iterator_to_array($document->url, false)))
+        ->toBe(['2026-01-04T00:00:00+00:00', '2026-01-04T00:00:00+00:00', '2026-01-09T00:00:00+00:00']);
+});
+
+it('uses the latest file modification time as a URL date', function (): void {
+    $path = tempnam(sys_get_temp_dir(), 'sitemap-mtime-');
+
+    if ($path === false) {
+        throw new RuntimeException('Unable to create a file modification test file.');
+    }
+
+    try {
+        touch($path, strtotime('2026-01-04 UTC'));
+        $entry = new class($path) extends SitemapEntry
+        {
+            public function __construct(private string $path) {}
+
+            public function getUrl(): string
+            {
+                return 'https://example.test/file';
+            }
+
+            /** @return list<ChangeStrategy> */
+            public function changeStrategies(): array
+            {
+                return [new FileModificationTime([$this->path])];
+            }
+        };
+
+        $files = renderSitemapEntry($entry);
+        $document = new SimpleXMLElement($files['sitemap.xml']);
+
+        expect((string) $document->url->lastmod)->toBe('2026-01-04T00:00:00+00:00');
+    } finally {
+        unlink($path);
+    }
+});
 
 it('renders image metadata from a custom URL tag', function (): void {
     $entry = new class extends SitemapEntry
@@ -212,7 +305,7 @@ it('builds and restores a large sitemap within a 128 MiB PHP allocation budget',
     gc_collect_cycles();
     memory_reset_peak_usage();
     app(SitemapGenerator::class)->generate();
-    $files = app(SitemapSnapshotCache::class)->cached()->files;
+    $files = app(SitemapSnapshotStore::class)->publishedFiles()?->files ?? throw new RuntimeException('The sitemap was not published.');
     $stream = $files->stream('sitemap.xml');
     $hash = $stream->hash();
     $urls = 0;
@@ -280,8 +373,8 @@ it('streams a media-heavy split publication within 128 MiB', function (): void {
     gc_collect_cycles();
     memory_reset_peak_usage();
     app(SitemapGenerator::class)->generate();
-    $files = app(SitemapSnapshotCache::class)->cached()->files;
-    expect(count($files))->toBeGreaterThan(2);
+    $files = app(SitemapSnapshotStore::class)->publishedFiles()?->files ?? throw new RuntimeException('The sitemap was not published.');
+    expect(count($files->names()))->toBeGreaterThan(2);
     $hashes = [];
     $bytes = 0;
     $counts = array_fill_keys(['<url>', '<image:image>', '<video:video>', '<news:news>', '<xhtml:link'], 0);

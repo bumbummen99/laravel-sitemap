@@ -32,7 +32,6 @@ class SitemapGenerator
         private readonly SitemapSnapshotStore $snapshots,
         private readonly SitemapLayout $layout,
         private readonly SitemapSnapshotCache $cache,
-        private readonly CachedPublications $publications,
         private readonly DatabaseManager $database,
     ) {}
 
@@ -210,55 +209,29 @@ class SitemapGenerator
                 || $snapshot === null
                 || $snapshot->entry_keys !== $planned['entry_keys']
                 || $snapshot->render_options !== $planned['render_options'];
-            $publication = $current->publication ?? PublicationId::forRevision(($current->revision ?? 0) + 1);
+            $files = $commit ? $this->layout->files($connection, $current->options) : null;
 
-            $committed = $commit ? ['publication' => $publication, 'files' => $this->layout->files($connection, $current->options)] : null;
-
-            if ($committed !== null) {
-                $this->snapshots->commit($connection, $current->revision, $current->entryKeys, $current->options, $publication, $committed['files']);
+            if ($files !== null) {
+                $publication = PublicationId::forRevision(($current->revision ?? 0) + 1);
+                $this->snapshots->commit($connection, $current->revision, $current->entryKeys, $current->options, $publication, $files);
             }
 
             // Consumes only the claimed changes, so changes recorded meanwhile stay pending.
             SitemapChange::claimed($current->capture)->consume($connection);
             $this->builds->finish($connection, $current->removedEntryKeys);
 
-            return ['build' => $current, 'committed' => $committed];
+            return ['build' => $current, 'files' => $files];
         });
 
         if ($finished === null) {
             return null;
         }
 
-        /** @var SitemapBuild $finishedBuild */
-        $finishedBuild = $finished['build'];
+        // Pointed after the commit: if it fails, readers and the next build point at the committed files again.
+        $this->cache->reconcile();
+        $this->reflectChanges($finished['build']);
 
-        if ($finished['committed'] === null) {
-            // The changes left every file as published, e.g. a save that changed no listed URL.
-            $this->cache->discardPublication($finishedBuild->publication);
-            $this->cache->reconcileIfStale();
-            $this->reflectChanges($finishedBuild);
-
-            return null;
-        }
-
-        ['publication' => $publication, 'files' => $files] = $finished['committed'];
-
-        // Stored after the commit: if it fails, readers and the next build restore the committed snapshot.
-        try {
-            $this->publications->store($publication, $files);
-        } catch (Throwable $exception) {
-            $this->cache->discardPublication($publication);
-
-            throw $exception;
-        }
-
-        if (! $this->cache->publish($publication)) {
-            return null;
-        }
-
-        $this->reflectChanges($finishedBuild);
-
-        return $files;
+        return $finished['files'];
     }
 
     /** The publication reflects every noted change only when none is pending after the commit. */

@@ -6,8 +6,8 @@ namespace SkyRaptor\LaravelSitemap\Concerns;
 
 use Illuminate\Support\Facades\DB;
 use LogicException;
-use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
+use SkyRaptor\LaravelSitemap\Services\SitemapDependencies;
 use SkyRaptor\LaravelSitemap\Support\TrackedSettingsRevision;
 use Spatie\LaravelSettings\SettingsRepositories\DatabaseSettingsRepository;
 
@@ -70,7 +70,7 @@ trait TracksSitemapSettings
             parent::save();
 
             if (config('laravel-sitemap.settings_integration')) {
-                $pages = app(LaravelSitemap::class)->pagesForSettings(static::class);
+                $pages = app(SitemapDependencies::class)->pagesForSettings(static::class);
                 SitemapChanges::record($pages, $connection->getName());
             }
 

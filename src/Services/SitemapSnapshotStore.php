@@ -37,22 +37,32 @@ class SitemapSnapshotStore
     }
 
     /**
-     * The published files and the publication they were committed with. Available at every step of
-     * a build, which never changes the published files.
+     * The published files, all of them or only the requested one, with the publication they were
+     * committed with. Available at every step of a build, which never changes the published files.
      *
-     * @return array{publication: PublicationId, files: SitemapFiles}|null Null before the first build.
+     * @return SitemapPublication|null Null before the first build.
      */
-    public function restorePublishedFiles(): ?array
+    /**
+     * @throws LostSitemapFile When a file of the publication is missing or damaged on the disk.
+     */
+    public function publishedFiles(?string $filename = null): ?SitemapPublication
     {
         $connection = $this->database->connection();
 
         // A publication may replace the files while they are read; the next attempt reads its files.
         for ($attempt = 0; $attempt < 3; $attempt++) {
             $publication = $this->publishedPublication();
-            $files = $publication === null ? null : $this->files->published($connection);
 
-            if ($publication === null || ($files !== null && $publication->equals($this->publishedPublication()))) {
-                return $files === null ? null : ['publication' => $publication, 'files' => $files];
+            if ($publication === null) {
+                return null;
+            }
+
+            $files = $this->files->published($connection, $filename);
+
+            if ($publication->equals($this->publishedPublication())) {
+                return $files === null
+                    ? throw new LostSitemapFile("A file of the published sitemap [{$publication->value}] is missing or damaged on the disk.")
+                    : new SitemapPublication($publication, $files);
             }
         }
 
@@ -60,12 +70,15 @@ class SitemapSnapshotStore
     }
 
     /**
-     * Run the callback while the snapshot is locked at the given revision, so no build can commit
-     * in the meantime. Builds hold the same lock while they publish.
+     * Run the callback with the published publication while the snapshot is locked, so no build
+     * can commit in the meantime. Builds hold the same lock while they commit.
      *
-     * @param  Closure(): bool  $callback
+     * @template TValue
+     *
+     * @param  Closure(PublicationId|null): TValue  $callback
+     * @return TValue
      */
-    public function whileRevisionIsCurrent(int $revision, Closure $callback): bool
+    public function whilePublished(Closure $callback): mixed
     {
         $connection = $this->database->connection();
 
@@ -74,7 +87,7 @@ class SitemapSnapshotStore
         }
 
         return $connection->transaction(
-            fn (): bool => $this->lock($connection)?->revision === $revision && $callback(),
+            fn (): mixed => $callback($this->lock($connection)?->publicationId()),
         );
     }
 
@@ -91,7 +104,7 @@ class SitemapSnapshotStore
      * Store the revision after the locked one and its files within the caller's transaction.
      *
      * @param  list<string>  $entryKeys
-     * @param  PublicationId  $publication  The cache publication of the new revision.
+     * @param  PublicationId  $publication  Names the new revision's files for readers.
      */
     public function commit(Connection $connection, ?int $lockedRevision, array $entryKeys, SitemapRenderOptions $options, PublicationId $publication, SitemapFiles $files): void
     {
@@ -107,7 +120,7 @@ class SitemapSnapshotStore
         $this->files->publish($connection, $files);
     }
 
-    /** The cache publication committed with the published revision, or null before the first build. */
+    /** The publication committed with the published revision, or null before the first build. */
     public function publishedPublication(): ?PublicationId
     {
         return PublicationId::parse(SitemapSnapshot::query()->useWritePdo()->whereKey(SitemapSnapshot::ID)->value('publication'));

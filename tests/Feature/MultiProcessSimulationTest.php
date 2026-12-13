@@ -19,6 +19,7 @@ use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotStore;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
 use SkyRaptor\LaravelSitemap\Tests\Simulation\SimulatedTraffic;
 use SkyRaptor\LaravelSitemap\Tests\Simulation\SimulationEnvironment;
+use SkyRaptor\LaravelSitemap\Tests\TestCase;
 use Symfony\Component\Finder\SplFileInfo;
 
 /*
@@ -542,7 +543,7 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
 
     $active = app(SitemapSnapshotCache::class)->activePublicationId();
     expect($active?->revision)->toBe($publishedRevision())
-        ->and(array_keys(sitemapCacheStore()->get('sitemap:publications') ?? []))->toBe([$active?->value]);
+        ->and($active)->toEqual(app(SitemapSnapshotStore::class)->publishedPublication());
 
     foreach ($frontends as $frontend) {
         $copies = File::directories($frontend['copy']);
@@ -560,6 +561,6 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
         fwrite(STDERR, PHP_EOL.json_encode($stats, JSON_PRETTY_PRINT).PHP_EOL);
     }
 })->skip(
-    getenv('SITEMAP_TEST_MYSQL') !== '1' || ! function_exists('pcntl_signal'),
+    TestCase::serverDatabase() !== 'mysql' || ! function_exists('pcntl_signal'),
     'The multi-process simulation needs a shared MySQL server and process signals.',
 );

@@ -1,18 +1,19 @@
 {
     "$schema": "https://getcomposer.org/schema.json",
     "name": "skyraptor/laravel-sitemap",
-    "description": "Opinionated wrapper for Spatie Laravel Sitemap.",
+    "description": "Incremental sitemap generation with durable change tracking, on a queue worker or on request, built on Spatie Laravel Sitemap.",
     "keywords": [
         "laravel",
         "skyraptor",
         "laravel-sitemap"
     ],
-    "homepage": "https://github.com/skyraptor/laravel-sitemap",
+    "homepage": "https://github.com/bumbummen99/laravel-sitemap",
     "license": "AGPL-3.0-only",
     "authors": [
         {
             "name": "Patrick Henninger",
             "email": "privat@skyraptor.eu",
+            "homepage": "https://github.com/bumbummen99",
             "role": "Developer"
         }
     ],
@@ -23,16 +24,19 @@
     },
     "require-dev": {
         "larastan/larastan": "^3.9",
-        "laravel/pint": "^1.29",
         "laravel/pao": "^1.0",
+        "laravel/pint": "^1.29",
         "orchestra/testbench": "^10.0||^11.0",
         "pestphp/pest": "^4.6||^5.0",
         "pestphp/pest-plugin-laravel": "^4.1||^5.0",
         "pestphp/pest-plugin-type-coverage": "^4.0||^5.0",
         "phpstan/extension-installer": "^1.4",
+        "spatie/laravel-medialibrary": "^11.21",
         "spatie/laravel-settings": "^3.10.2"
     },
     "suggest": {
+        "skyraptor/laravel-sitemap-filament-media-library": "0.1.0-beta.1 for the optional Filament Media Library Pro integration",
+        "spatie/laravel-medialibrary": "^11.21 for the optional media tracking integration",
         "spatie/laravel-settings": "^3.10.2 for the optional tracked settings integration"
     },
     "autoload": {
@@ -81,8 +85,13 @@
         ],
         "test:mysql": [
             "Composer\\Config::disableProcessTimeout",
-            "@putenv SITEMAP_TEST_MYSQL=1",
+            "@putenv SITEMAP_TEST_DATABASE=mysql",
             "@putenv SITEMAP_TEST_REDIS=1",
+            "vendor/bin/pest"
+        ],
+        "test:pgsql": [
+            "Composer\\Config::disableProcessTimeout",
+            "@putenv SITEMAP_TEST_DATABASE=pgsql",
             "vendor/bin/pest"
         ],
         "test": [

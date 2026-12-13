@@ -29,7 +29,7 @@ return new class extends Migration
             $table->boolean('deployment')->default(false);
             $table->timestamp('changed_at');
             // The build that claimed this change, or null while it waits for the next build.
-            $table->char('batch', 32)->nullable();
+            $table->string('batch', 32)->nullable();
             // Covers page version and last modification reads.
             $table->index(['page', 'changed_at']);
             // Covers claimed batches, and finding the pending changes a claimed change supersedes.
@@ -42,12 +42,14 @@ return new class extends Migration
             $table->string('entry_key', 64);
             // The model key the URL was rendered from, or '' for entries rendered as a whole.
             $table->string('item_key', 191);
-            $table->char('url_hash', 32);
+            $table->string('url_hash', 32);
             $table->longText('xml');
-            $table->char('xml_hash', 32);
+            $table->string('xml_hash', 32);
             $table->unsignedInteger('bytes');
             // The child sitemap listing the URL; -1 for a duplicate of a listed URL, null until placed.
             $table->integer('segment')->nullable();
+            // The named group of child sitemaps listing the URL, e.g. one per day of posts; '' for none.
+            $table->string('file_group', 64)->default('');
             $table->index(['entry_key', 'item_key', 'url_hash']);
             $table->index(['entry_key', 'id']);
             $table->index(['segment', 'id']);
@@ -58,41 +60,36 @@ return new class extends Migration
         // the dirty ones.
         Schema::create('sitemap_segments', function (Blueprint $table): void {
             $table->unsignedInteger('segment')->primary();
+            // A segment's file is named after its group and its part within the group.
+            $table->string('file_group', 64)->default('');
+            $table->unsignedInteger('part')->default(0);
             $table->unsignedInteger('tags');
             $table->unsignedBigInteger('bytes');
             // The published file, or '' until a build assembles the segment for the first time.
-            $table->char('hash', 32);
+            $table->string('hash', 32);
             $table->unsignedBigInteger('size');
             $table->timestamp('modified_at')->nullable();
             $table->boolean('dirty')->default(false);
             $table->index(['dirty', 'segment']);
             $table->index('hash');
+            $table->unique(['file_group', 'part']);
         });
 
         // The published files, so the published sitemap is restored as published at any build step.
         Schema::create('sitemap_published_files', function (Blueprint $table): void {
             $table->string('name')->primary();
-            $table->char('hash', 32);
+            $table->string('hash', 32);
             $table->unsignedBigInteger('size');
             $table->index('hash');
-        });
-
-        // The content of every published or assembled file, in chunks addressed by the file's hash.
-        Schema::create('sitemap_file_chunks', function (Blueprint $table): void {
-            $table->char('hash', 32);
-            $table->unsignedInteger('chunk');
-            // Base64, because a chunk may end within a multibyte character.
-            $table->longText('data');
-            $table->primary(['hash', 'chunk']);
         });
 
         // The build in progress: what it renders and its position, so any process resumes it in
         // bounded steps. Its row lock serializes the steps.
         Schema::create('sitemap_builds', function (Blueprint $table): void {
             $table->unsignedTinyInteger('id')->primary();
-            $table->char('build', 32);
+            $table->string('build', 32);
             // The claimed changes it consumes when it publishes.
-            $table->char('capture', 32);
+            $table->string('capture', 32);
             $table->unsignedBigInteger('revision')->nullable();
             $table->longText('entry_keys');
             $table->longText('render_options');
@@ -102,8 +99,6 @@ return new class extends Migration
             $table->string('step', 16);
             $table->string('entry_key', 64)->nullable();
             $table->unsignedBigInteger('cursor')->default(0);
-            // Holds the files assembled so far, so cache cleanup keeps them until the build publishes.
-            $table->string('publication')->nullable();
             $table->boolean('changed')->default(false);
         });
 
@@ -116,7 +111,7 @@ return new class extends Migration
             $table->text('cursor')->nullable();
             $table->boolean('reserved')->default(false);
             // The fingerprint of an entry rendered as a whole, stored once the build publishes.
-            $table->char('fingerprint', 64)->nullable();
+            $table->string('fingerprint', 64)->nullable();
         });
 
         // Chunks of entries being rendered, each by one worker at a time until its lease lapses.
@@ -142,10 +137,11 @@ return new class extends Migration
             $table->id();
             $table->string('entry_key', 64);
             $table->string('item_key', 191);
-            $table->char('url_hash', 32);
+            $table->string('url_hash', 32);
             $table->longText('xml');
-            $table->char('xml_hash', 32);
+            $table->string('xml_hash', 32);
             $table->unsignedInteger('bytes');
+            $table->string('file_group', 64)->default('');
             $table->index(['entry_key', 'item_key', 'url_hash']);
             $table->index(['entry_key', 'id']);
         });
@@ -162,17 +158,26 @@ return new class extends Migration
         // The fingerprint each entry was last rendered as a whole with.
         Schema::create('sitemap_entry_fingerprints', function (Blueprint $table): void {
             $table->string('entry_key', 64)->primary();
-            $table->char('fingerprint', 64);
+            $table->string('fingerprint', 64);
         });
 
         Schema::create('sitemap_deployment', function (Blueprint $table): void {
             $table->unsignedTinyInteger('id')->primary();
             $table->timestamp('deployed_at');
+            $table->string('release', 64)->nullable();
+        });
+
+        // One row per file a strategy depends on, shared by every entry depending on it.
+        Schema::create('sitemap_artifact_states', function (Blueprint $table): void {
+            $table->string('artifact', 191)->primary();
+            $table->string('fingerprint', 64);
+            $table->timestamp('last_modified_at');
         });
     }
 
     public function down(): void
     {
+        Schema::dropIfExists('sitemap_artifact_states');
         Schema::dropIfExists('sitemap_deployment');
         Schema::dropIfExists('sitemap_entry_fingerprints');
         Schema::dropIfExists('sitemap_snapshots');
@@ -180,7 +185,6 @@ return new class extends Migration
         Schema::dropIfExists('sitemap_build_chunks');
         Schema::dropIfExists('sitemap_build_keys');
         Schema::dropIfExists('sitemap_build_entries');
-        Schema::dropIfExists('sitemap_file_chunks');
         Schema::dropIfExists('sitemap_published_files');
         Schema::dropIfExists('sitemap_builds');
         Schema::dropIfExists('sitemap_segments');

@@ -19,11 +19,14 @@ use SkyRaptor\LaravelSitemap\Models\SitemapSnapshot;
 class SitemapPlanner
 {
     public function __construct(
-        private readonly LaravelSitemap $sitemap,
+        private readonly SitemapEntries $sitemapEntries,
         private readonly SitemapSnapshotStore $snapshots,
         private readonly SitemapSnapshotCache $cache,
         private readonly SitemapBuildStore $builds,
         private readonly SitemapEntryFingerprint $fingerprint,
+        private readonly SitemapArtifactStates $artifacts,
+        private readonly DurableSitemapFiles $files,
+        private readonly SitemapLayout $layout,
     ) {}
 
     /** The key a build stores an entry's results under, so they survive reordering the configuration. */
@@ -49,9 +52,10 @@ class SitemapPlanner
         $fingerprints = $changes->deployment ? $this->builds->fingerprints($connection) : [];
         $pending = [];
         $renderedWith = [];
+        $this->artifacts->flush();
 
         foreach ($entries as $entryKey => $entry) {
-            $fingerprint = $changes->deployment ? $this->fingerprint->of($entry) : null;
+            $fingerprint = $changes->deployment ? $this->fingerprint->of($entry, synchronizeStrategies: true) : null;
             $whole = $changes->full
                 || ! in_array($entryKey, $publishedKeys, true)
                 || in_array($entryKey, $changes->entryKeys, true)
@@ -68,7 +72,7 @@ class SitemapPlanner
             }
         }
 
-        return $this->builds->start(
+        $build = $this->builds->start(
             $connection,
             $changes->capture(),
             $published?->revision,
@@ -80,6 +84,26 @@ class SitemapPlanner
             $pending,
             $renderedWith,
         ) ?? throw new LogicException('Another sitemap build is in progress.');
+
+        if ($changes->full) {
+            $this->repairLostFiles($connection);
+        }
+
+        return $build;
+    }
+
+    /**
+     * Assemble and store the files the disk lost again, e.g. after restoring a database backup
+     * without the disk, and publish even if no URL changed, so the index is stored again too.
+     */
+    private function repairLostFiles(Connection $connection): void
+    {
+        $lost = $this->files->lost($connection);
+
+        if ($lost !== []) {
+            $this->layout->reassemble($connection, $lost);
+            $this->builds->markChanged($connection);
+        }
     }
 
     /**
@@ -91,7 +115,7 @@ class SitemapPlanner
     {
         $entries = [];
 
-        foreach ($this->sitemap->entries() as $entry) {
+        foreach ($this->sitemapEntries->all() as $entry) {
             $entries[self::entryKey($entry::class)] ??= $entry;
         }
 

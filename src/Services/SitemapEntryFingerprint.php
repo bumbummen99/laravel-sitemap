@@ -7,10 +7,12 @@ namespace SkyRaptor\LaravelSitemap\Services;
 use Composer\InstalledVersions;
 use Illuminate\Routing\Route;
 use Illuminate\Routing\Router;
+use LogicException;
 use ReflectionClass;
+use SkyRaptor\LaravelSitemap\Contracts\ChangeStrategy;
+use SkyRaptor\LaravelSitemap\Contracts\DeploymentStrategy;
 use SkyRaptor\LaravelSitemap\Contracts\FingerprintedSitemapEntry;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
-use SkyRaptor\LaravelSitemap\Contracts\TrackedSitemapEntry;
 
 /**
  * @internal Identifies the code an entry renders its URLs with, without reading its models: the
@@ -25,17 +27,58 @@ class SitemapEntryFingerprint
 
     private ?string $environment = null;
 
-    public function __construct(private readonly Router $router) {}
+    public function __construct(
+        private readonly Router $router,
+        private readonly SitemapEntries $entries,
+    ) {}
 
-    public function of(SitemapEntry $entry): string
+    public function of(SitemapEntry $entry, bool $synchronizeStrategies = false): string
     {
-        $classes = [$entry::class, ...($entry instanceof TrackedSitemapEntry ? $entry->trackedModels() : [])];
+        $classes = [$entry::class, ...$this->entries->models($entry)];
+        $entryClass = $entry::class;
+        $strategies = $this->entries->strategies($entry);
+        $deploymentStrategies = array_values(array_filter($strategies, static fn (ChangeStrategy $strategy): bool => $strategy instanceof DeploymentStrategy));
+        $recordedStrategies = array_values(array_filter($strategies, static fn (ChangeStrategy $strategy): bool => ! $strategy instanceof DeploymentStrategy));
 
-        return hash('sha256', json_encode([
+        if ($synchronizeStrategies) {
+            foreach ($deploymentStrategies as $strategy) {
+                $strategy->synchronize($entry::class);
+            }
+        }
+
+        $values = [
             'sources' => array_map($this->sourceHash(...), $classes),
             'environment' => $this->environment(),
             'entry' => $entry instanceof FingerprintedSitemapEntry ? $entry->sitemapFingerprint() : null,
-        ], JSON_THROW_ON_ERROR));
+        ];
+
+        if ($deploymentStrategies !== []) {
+            $values['deployment_strategies'] = [];
+
+            foreach ($deploymentStrategies as $strategy) {
+                $fingerprint = $strategy->fingerprint();
+
+                if (preg_match('/\A[a-f0-9]{64}\z/', $fingerprint) !== 1) {
+                    throw new LogicException('Deployment strategy fingerprints must be lowercase SHA-256 values.');
+                }
+
+                $values['deployment_strategies'][] = [
+                    $strategy::class,
+                    $strategy->key(),
+                    $fingerprint,
+                    $strategy->lastModifiedAt($entryClass)?->format('Y-m-d\TH:i:s.uP'),
+                ];
+            }
+        }
+
+        if ($recordedStrategies !== []) {
+            $values['recorded_strategies'] = array_map(
+                static fn (ChangeStrategy $strategy): array => [$strategy::class, $strategy->key()],
+                $recordedStrategies,
+            );
+        }
+
+        return hash('sha256', json_encode($values, JSON_THROW_ON_ERROR));
     }
 
     /** @param  class-string  $class */
@@ -53,7 +96,17 @@ class SitemapEntryFingerprint
 
             if ($file !== false && ! isset($files[$file])) {
                 // Contents only: paths differ between releases of the same code.
-                $files[$file] = hash_file('sha256', $file) ?: '';
+                if (! is_file($file) || ! is_readable($file)) {
+                    throw new LogicException("Sitemap entry source [{$file}] must be a readable file.");
+                }
+
+                $hash = hash_file('sha256', $file);
+
+                if ($hash === false) {
+                    throw new LogicException("Unable to hash sitemap entry source [{$file}].");
+                }
+
+                $files[$file] = $hash;
             }
 
             array_push($pending, ...array_values($reflection->getTraits()));

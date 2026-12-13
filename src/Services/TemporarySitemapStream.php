@@ -206,6 +206,22 @@ final class TemporarySitemapStream
         return $this->hash = hash_final($hash);
     }
 
+    /**
+     * The rewound underlying handle, e.g. to upload it; this object keeps owning it.
+     *
+     * @return resource
+     */
+    public function readStream(): mixed
+    {
+        $stream = $this->handle();
+
+        if (! rewind($stream)) {
+            throw new RuntimeException('Unable to rewind a sitemap stream.');
+        }
+
+        return $stream;
+    }
+
     public function copyTo(string $path): void
     {
         $target = @fopen($path, 'wb');

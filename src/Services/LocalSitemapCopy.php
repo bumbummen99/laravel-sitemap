@@ -10,12 +10,13 @@ use RuntimeException;
 use Throwable;
 
 /**
- * @internal A per-server copy of published sitemaps, so warm reads fetch only the small cache
- * pointer. Publications are immutable and installed atomically, so no file locking is needed.
+ * @internal A per-server copy of published sitemaps, filled from the database on first use, so warm
+ * reads fetch only the small cache pointer. Publications are immutable and installed atomically,
+ * so no file locking is needed.
  */
 class LocalSitemapCopy
 {
-    private const string FILENAME_PATTERN = '/\Asitemap(_\d+)?\.xml\z/';
+    private const string FILENAME_PATTERN = SitemapGroup::FILENAME_PATTERN;
 
     private const string HASH_PATTERN = '/\A[a-f0-9]{32}\z/';
 
@@ -29,11 +30,6 @@ class LocalSitemapCopy
     public function read(PublicationId $publicationId, string $filename): ?PublishedFile
     {
         $directory = $this->publicationDirectory($publicationId);
-
-        if ($directory === null) {
-            return null;
-        }
-
         $files = $this->manifest($directory);
 
         if (preg_match(self::FILENAME_PATTERN, $filename) === 1) {
@@ -56,14 +52,10 @@ class LocalSitemapCopy
             : null;
     }
 
-    /** Best effort: serving never depends on the local copy. */
+    /** Best effort: when it fails, requests read the files from the database until it succeeds. */
     public function install(PublicationId $publicationId, SitemapFiles $files): void
     {
         $directory = $this->publicationDirectory($publicationId);
-
-        if ($directory === null) {
-            return;
-        }
 
         try {
             clearstatcache(true, $directory);
@@ -234,29 +226,17 @@ class LocalSitemapCopy
         @rmdir($directory);
     }
 
-    private function publicationDirectory(PublicationId $publicationId): ?string
+    private function publicationDirectory(PublicationId $publicationId): string
     {
-        $root = $this->root();
-
-        return $root === null ? null : $root.DIRECTORY_SEPARATOR.$publicationId->value;
+        return $this->root().DIRECTORY_SEPARATOR.$publicationId->value;
     }
 
-    private function root(): ?string
+    private function root(): string
     {
-        $configuration = config('laravel-sitemap.local_copy');
-
-        if (! is_array($configuration) || ! is_bool($configuration['enabled'] ?? null)) {
-            throw new LogicException('Configure laravel-sitemap.local_copy.enabled as a boolean.');
-        }
-
-        if (! $configuration['enabled']) {
-            return null;
-        }
-
-        $path = $configuration['path'] ?? null;
+        $path = config('laravel-sitemap.local_copy_path');
 
         if ($path !== null && (! is_string($path) || $path === '')) {
-            throw new LogicException('Configure laravel-sitemap.local_copy.path as a directory path or null.');
+            throw new LogicException('Configure laravel-sitemap.local_copy_path as a directory path or null.');
         }
 
         // Resolve the default at runtime so a cached configuration cannot pin the build machine's

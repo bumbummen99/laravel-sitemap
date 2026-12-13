@@ -8,30 +8,24 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Event;
 use LogicException;
 
-/** @internal */
+/** @internal Records media changes of the configured owners through Spatie Media Library events. */
 class SpatieMediaTracking
 {
+    private const string MEDIA_MODEL = 'Spatie\MediaLibrary\MediaCollections\Models\Media';
+
+    /** @var array<string, class-string<Model>>|null Owner classes keyed by their morph class. */
+    private ?array $owners = null;
+
     public function register(): void
     {
-        $owner = config('laravel-sitemap.media_owner');
-        $mediaClass = 'Spatie\MediaLibrary\MediaCollections\Models\Media';
-        $media = config('media-library.media_model', $mediaClass);
+        $media = config('media-library.media_model', self::MEDIA_MODEL);
 
-        if (! is_string($owner) || ! is_subclass_of($owner, Model::class)
-            || ! is_string($media) || ! is_a($media, $mediaClass, true)) {
+        if (! is_string($media) || ! is_a($media, self::MEDIA_MODEL, true) || $this->owners() === []) {
             throw new LogicException('Sitemap media tracking requires Spatie Media Library and an Eloquent media owner.');
         }
 
-        $changed = static function (Model $file) use ($owner): void {
-            $id = $file->getAttribute('model_id');
-
-            if ($file->getAttribute('model_type') === (new $owner)->getMorphClass() && (is_int($id) || is_string($id))) {
-                app(DeferredMediaChanges::class)->add($id, $file->getConnection());
-            }
-        };
-
         foreach (['created', 'updated', 'deleted'] as $event) {
-            Event::listen("eloquent.{$event}: {$media}", $changed);
+            Event::listen("eloquent.{$event}: {$media}", $this->record(...));
         }
 
         foreach ([
@@ -39,21 +33,59 @@ class SpatieMediaTracking
             'Spatie\MediaLibrary\MediaCollections\Events\MediaHasBeenAddedEvent',
             'Spatie\MediaLibrary\ResponsiveImages\Events\ResponsiveImagesGeneratedEvent',
         ] as $event) {
-            Event::listen($event, static function (object $event) use ($changed): void {
+            Event::listen($event, function (object $event): void {
                 if (($event->media ?? null) instanceof Model) {
-                    $changed($event->media);
+                    $this->record($event->media);
                 }
             });
         }
 
+        foreach ($this->owners() as $owner) {
+            $this->listenToOwnerChanges($owner);
+        }
+    }
+
+    /** Records a change of a Spatie media model, e.g. after it was saved without events. */
+    public function record(Model $media): void
+    {
+        $owners = $this->owners();
+
+        // The original owner also changed when media is moved to another model.
+        foreach ([
+            [$media->getAttribute('model_type'), $media->getAttribute('model_id')],
+            [$media->getOriginal('model_type'), $media->getOriginal('model_id')],
+        ] as [$type, $key]) {
+            if (is_string($type) && isset($owners[$type]) && (is_int($key) || is_string($key))) {
+                app(DeferredMediaChanges::class)->add($owners[$type], $key, $media->getConnection());
+            }
+        }
+    }
+
+    /** @param  class-string<Model>  $owner */
+    private function listenToOwnerChanges(string $owner): void
+    {
         foreach (['updated', 'deleted'] as $event) {
-            Event::listen("eloquent.{$event}: {$owner}", static function (Model $item): void {
-                $id = $item->getKey();
+            Event::listen("eloquent.{$event}: {$owner}", static function (Model $item) use ($owner): void {
+                $key = $item->getKey();
 
-                if (is_int($id) || is_string($id)) {
-                    app(DeferredMediaChanges::class)->add($id, $item->getConnection());
+                if (is_int($key) || is_string($key)) {
+                    app(DeferredMediaChanges::class)->addOwner($owner, $key, $item->getConnection());
                 }
             });
         }
+    }
+
+    /** @return array<string, class-string<Model>> */
+    private function owners(): array
+    {
+        if ($this->owners === null) {
+            $this->owners = [];
+
+            foreach (MediaOwners::fromConfiguration()->owners as $owner) {
+                $this->owners[(new $owner)->getMorphClass()] = $owner;
+            }
+        }
+
+        return $this->owners;
     }
 }

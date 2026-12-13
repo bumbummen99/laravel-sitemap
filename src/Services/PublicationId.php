@@ -8,9 +8,9 @@ use InvalidArgumentException;
 use Stringable;
 
 /**
- * @internal Names a cached publication: the snapshot revision it was built from plus a random
- * suffix, so concurrent stagings for the same revision never share keys. The revision prefix
- * lets cleanup tell which publications can no longer become active.
+ * @internal Names the files a snapshot revision published: the revision plus a random suffix, so
+ * a database restored to an earlier revision never reuses a local copy of other files. The
+ * revision prefix lets local copies keep the newest publications.
  */
 final readonly class PublicationId implements Stringable
 {

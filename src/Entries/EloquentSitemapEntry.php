@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use LogicException;
 use SkyRaptor\LaravelSitemap\Contracts\KeyedSitemapEntry;
+use SkyRaptor\LaravelSitemap\Services\SitemapEntries;
 use Spatie\Sitemap\Contracts\Sitemapable;
 use Spatie\Sitemap\Tags\Url;
 
@@ -34,7 +35,7 @@ abstract class EloquentSitemapEntry extends SitemapEntrySource implements KeyedS
     {
         $query = $this->query();
 
-        return in_array($query->getModel()::class, $this->trackedModels(), true) ? [$query] : [];
+        return in_array($query->getModel()::class, app(SitemapEntries::class)->models($this), true) ? [$query] : [];
     }
 
     /**

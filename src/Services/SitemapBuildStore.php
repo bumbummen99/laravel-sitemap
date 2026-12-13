@@ -109,11 +109,10 @@ class SitemapBuildStore
             ->update(['step' => $step->value, 'entry_key' => $entryKey, 'cursor' => $cursor]);
     }
 
-    /** Record that a child sitemap changed, and the publication holding the files assembled so far. */
-    public function markChanged(Connection $connection, ?PublicationId $publication): void
+    /** Record that a child sitemap changed. */
+    public function markChanged(Connection $connection): void
     {
-        $connection->table('sitemap_builds')->where('id', self::ID)
-            ->update(['changed' => true, 'publication' => $publication?->value]);
+        $connection->table('sitemap_builds')->where('id', self::ID)->update(['changed' => true]);
     }
 
     /**

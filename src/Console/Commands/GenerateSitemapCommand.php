@@ -9,8 +9,8 @@ use Illuminate\Contracts\Cache\LockTimeoutException;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Enums\GenerationMode;
 use SkyRaptor\LaravelSitemap\Models\SitemapDeployment;
-use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
+use SkyRaptor\LaravelSitemap\Services\SitemapEntries;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 
 class GenerateSitemapCommand extends Command
@@ -21,9 +21,9 @@ class GenerateSitemapCommand extends Command
 
     protected $description = 'Rebuild every sitemap entry, the entries a deployment outdates, or the given entries.';
 
-    public function handle(SitemapGenerator $generator, LaravelSitemap $sitemap): int
+    public function handle(SitemapGenerator $generator, SitemapEntries $sitemapEntries): int
     {
-        $configured = array_map(static fn (SitemapEntry $entry): string => $entry::class, $sitemap->entries());
+        $configured = array_values(array_map(static fn (SitemapEntry $entry): string => $entry::class, $sitemapEntries->all()));
         $entries = [];
 
         foreach ((array) $this->option('entry') as $entry) {
@@ -39,7 +39,14 @@ class GenerateSitemapCommand extends Command
         }
 
         if ($this->option('deployment')) {
-            SitemapDeployment::requestRebuild();
+            $release = config('laravel-sitemap.release');
+            $release = is_scalar($release) && (string) $release !== '' ? (string) $release : null;
+
+            if ($release !== null && SitemapDeployment::isSynchronized($release)) {
+                $this->info("Release [{$release}] is already synchronized.");
+            } else {
+                SitemapDeployment::requestRebuild($release);
+            }
         }
 
         SitemapChanges::requestEntryRebuild($entries);

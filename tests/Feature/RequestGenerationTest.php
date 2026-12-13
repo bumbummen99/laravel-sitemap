@@ -126,7 +126,7 @@ it('repairs a failed post-commit publication on the next request without rerende
     expect(SitemapChange::hasPending())->toBeFalse();
     $setUrl('fail');
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/committed', false);
-    expect(app(SitemapSnapshotCache::class)->cached()?->files['sitemap.xml'])
+    expect((publishedSitemapXml()['sitemap.xml'] ?? null))
         ->toContain('https://example.test/committed');
 });
 
@@ -152,7 +152,7 @@ it('builds directly from the generate and recover commands', function (): void {
     $setUrl = useCallbackEntry('https://example.test/previous');
 
     $this->artisan('sitemap:generate')->expectsOutput('Sitemap generated.')->assertSuccessful();
-    expect(app(SitemapSnapshotCache::class)->cached()?->files['sitemap.xml'])
+    expect((publishedSitemapXml()['sitemap.xml'] ?? null))
         ->toContain('https://example.test/previous');
 
     $setUrl('https://example.test/current');
@@ -160,7 +160,7 @@ it('builds directly from the generate and recover commands', function (): void {
     $this->artisan('sitemap:recover')->assertSuccessful();
 
     expect(SitemapChange::hasPending())->toBeFalse()
-        ->and(app(SitemapSnapshotCache::class)->cached()?->files['sitemap.xml'])
+        ->and((publishedSitemapXml()['sitemap.xml'] ?? null))
         ->toContain('https://example.test/current');
     Queue::assertNothingPushed();
 });
