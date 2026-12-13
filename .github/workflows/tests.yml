@@ -216,3 +216,25 @@ jobs:
       - name: Test Suite (Windows)
         if: runner.os == 'Windows'
         run: vendor/bin/pest
+
+  tests-passed:
+    name: Tests Passed
+    if: always()
+    needs: 
+      - checks
+      - tests
+      - mysql
+      - pgsql
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify matrix
+        env:
+          CHECKS: ${{ needs.tests.result }}
+          TESTS: ${{ needs.tests.result }}
+          MYSQL: ${{ needs.tests.result }}
+          PGSQL: ${{ needs.tests.result }}
+        run: |
+          test "$CHECKS" = "success"
+          test "$TESTS" = "success"
+          test "$MYSQL" = "success"
+          test "$PGSQL" = "success"
