@@ -16,7 +16,7 @@ use Throwable;
  */
 class LocalSitemapCopy
 {
-    private const string FILENAME_PATTERN = '/\Asitemap(_\d+)?\.xml\z/';
+    private const string FILENAME_PATTERN = SitemapGroup::FILENAME_PATTERN;
 
     private const string HASH_PATTERN = '/\A[a-f0-9]{32}\z/';
 

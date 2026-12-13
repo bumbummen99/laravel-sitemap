@@ -15,6 +15,8 @@ use stdClass;
  * that keep their URLs across builds. A build replaces only the rows of what it rendered, and
  * re-assembles only the segments whose rows changed. Every method does one bounded batch, so
  * builds of any size progress in short transactions; segments track their usage as rows move.
+ * Each segment belongs to one group of URLs (see SitemapGroup), so a group's URLs fill only its
+ * own segments.
  */
 class SitemapLayout
 {
@@ -25,7 +27,7 @@ class SitemapLayout
 
     private const int KEY_BATCH_SIZE = 500;
 
-    private const array DELETED_COLUMNS = ['stored.id', 'stored.item_key', 'stored.url_hash', 'stored.bytes', 'stored.segment'];
+    private const array DELETED_COLUMNS = ['stored.id', 'stored.item_key', 'stored.url_hash', 'stored.bytes', 'stored.segment', 'stored.file_group'];
 
     public function __construct(private readonly SitemapRenderer $renderer) {}
 
@@ -59,7 +61,7 @@ class SitemapLayout
 
         if ($ids !== []) {
             $connection->table('sitemap_urls')->insertUsing(
-                ['entry_key', 'item_key', 'url_hash', 'xml', 'xml_hash', 'bytes'],
+                ['entry_key', 'item_key', 'url_hash', 'xml', 'xml_hash', 'bytes', 'file_group'],
                 $connection->table('sitemap_staged_urls as staged')
                     ->where('staged.entry_key', $entryKey)
                     ->whereBetween('staged.id', [$ids[0], end($ids)])
@@ -67,9 +69,10 @@ class SitemapLayout
                         ->whereColumn('unchanged.entry_key', 'staged.entry_key')
                         ->whereColumn('unchanged.item_key', 'staged.item_key')
                         ->whereColumn('unchanged.url_hash', 'staged.url_hash')
-                        ->whereColumn('unchanged.xml_hash', 'staged.xml_hash'))
+                        ->whereColumn('unchanged.xml_hash', 'staged.xml_hash')
+                        ->whereColumn('unchanged.file_group', 'staged.file_group'))
                     ->orderBy('staged.id')
-                    ->select(['staged.entry_key', 'staged.item_key', 'staged.url_hash', 'staged.xml', 'staged.xml_hash', 'staged.bytes']),
+                    ->select(['staged.entry_key', 'staged.item_key', 'staged.url_hash', 'staged.xml', 'staged.xml_hash', 'staged.bytes', 'staged.file_group']),
             );
         }
 
@@ -91,7 +94,8 @@ class SitemapLayout
                 ->whereColumn('staged.entry_key', 'stored.entry_key')
                 ->whereColumn('staged.item_key', 'stored.item_key')
                 ->whereColumn('staged.url_hash', 'stored.url_hash')
-                ->whereColumn('staged.xml_hash', 'stored.xml_hash'));
+                ->whereColumn('staged.xml_hash', 'stored.xml_hash')
+                ->whereColumn('staged.file_group', 'stored.file_group'));
 
         if ($keys !== null) {
             $batch = $keys($after);
@@ -128,8 +132,9 @@ class SitemapLayout
     }
 
     /**
-     * Delete the rows. A changed URL hands its segment to the row replacing it, so changing a URL
-     * re-assembles only its own segment; a removed URL lets a duplicate of it be placed again.
+     * Delete the rows. A changed URL hands its segment to the row replacing it in the same group, so
+     * changing a URL re-assembles only its own segment; a removed URL, or one moving to another
+     * group, lets a duplicate of it be placed again.
      *
      * @param  array<int, stdClass>  $rows  Rows of the entry.
      */
@@ -150,6 +155,7 @@ class SitemapLayout
             $usage[$segment] ??= ['tags' => 0, 'bytes' => 0];
             $usage[$segment]['bytes'] -= (int) $row->bytes;
             $replacement = $replacements[$row->item_key."\0".$row->url_hash] ?? null;
+            $replacement = $replacement?->file_group === $row->file_group ? $replacement : null;
 
             if ($replacement === null) {
                 $usage[$segment]['tags']--;
@@ -190,7 +196,7 @@ class SitemapLayout
 
         foreach (array_chunk(array_values(array_unique(array_map(static fn (stdClass $row): string => (string) $row->url_hash, $listed))), self::KEY_BATCH_SIZE) as $urlHashes) {
             $rows = $connection->table('sitemap_urls')->where('entry_key', $entryKey)->whereNull('segment')
-                ->whereIn('url_hash', $urlHashes)->get(['id', 'item_key', 'url_hash', 'bytes']);
+                ->whereIn('url_hash', $urlHashes)->get(['id', 'item_key', 'url_hash', 'bytes', 'file_group']);
 
             foreach ($rows as $row) {
                 $replacements[$row->item_key."\0".$row->url_hash] = $row;
@@ -202,8 +208,8 @@ class SitemapLayout
 
     /**
      * Make room in one overfull segment, or else place a batch of unplaced rows in the first
-     * segments with room, in insertion order, opening new segments under the lowest free numbers.
-     * A URL listed already becomes a duplicate.
+     * segments of their group with room, in insertion order, opening new segments under the lowest
+     * free numbers and parts. A URL listed already becomes a duplicate.
      *
      * @return bool Whether every row is placed.
      */
@@ -212,21 +218,28 @@ class SitemapLayout
         $maxTags = $options->maxTagsPerSitemap;
         $maxBytes = $options->maxBytesPerSitemap - $this->renderer->urlSetBytes($options);
         $usage = [];
+        $candidates = [];
+        $parts = [];
 
-        foreach ($connection->table('sitemap_segments')->orderBy('segment')->get(['segment', 'tags', 'bytes']) as $segment) {
-            $usage[(int) $segment->segment] = ['tags' => (int) $segment->tags, 'bytes' => (int) $segment->bytes];
-        }
+        foreach ($connection->table('sitemap_segments')->orderBy('segment')->get(['segment', 'tags', 'bytes', 'file_group', 'part']) as $segment) {
+            $number = (int) $segment->segment;
+            $group = (string) $segment->file_group;
+            $usage[$number] = ['tags' => (int) $segment->tags, 'bytes' => (int) $segment->bytes];
+            $parts[$group][(int) $segment->part] = true;
 
-        foreach ($usage as $segment => $used) {
-            if ($used['tags'] > $maxTags || $used['bytes'] > $maxBytes) {
-                $this->evict($connection, $segment, $used, $maxTags, $maxBytes);
+            if ($usage[$number]['tags'] > $maxTags || $usage[$number]['bytes'] > $maxBytes) {
+                $this->evict($connection, $number, $usage[$number], $maxTags, $maxBytes);
 
                 return false;
+            }
+
+            if ($usage[$number]['tags'] < $maxTags && $usage[$number]['bytes'] < $maxBytes) {
+                $candidates[$group][] = $number;
             }
         }
 
         $rows = $connection->table('sitemap_urls')->whereNull('segment')
-            ->orderBy('id')->limit(self::BATCH_SIZE)->get(['id', 'url_hash', 'bytes'])->all();
+            ->orderBy('id')->limit(self::BATCH_SIZE)->get(['id', 'url_hash', 'bytes', 'file_group'])->all();
 
         if ($rows === []) {
             return true;
@@ -235,7 +248,6 @@ class SitemapLayout
         $listed = array_fill_keys($connection->table('sitemap_urls')->where('segment', '>=', 0)
             ->whereIn('url_hash', array_map(static fn (stdClass $row): string => (string) $row->url_hash, $rows))
             ->pluck('url_hash')->map(strval(...))->all(), true);
-        $candidates = array_keys(array_filter($usage, static fn (array $used): bool => $used['tags'] < $maxTags && $used['bytes'] < $maxBytes));
         $nextNumber = 0;
         $placements = [];
         $placed = [];
@@ -243,6 +255,7 @@ class SitemapLayout
         foreach ($rows as $row) {
             $urlHash = (string) $row->url_hash;
             $bytes = (int) $row->bytes;
+            $group = (string) $row->file_group;
 
             if ($bytes > $maxBytes) {
                 throw new LogicException('A sitemap URL fragment exceeds the configured byte limit.');
@@ -256,11 +269,11 @@ class SitemapLayout
 
             $listed[$urlHash] = true;
 
-            while (($segment = $candidates[0] ?? null) === null
+            while (($segment = $candidates[$group][0] ?? null) === null
                 || $usage[$segment]['tags'] >= $maxTags
                 || $usage[$segment]['bytes'] + $bytes > $maxBytes) {
                 if ($segment !== null) {
-                    array_shift($candidates);
+                    array_shift($candidates[$group]);
 
                     continue;
                 }
@@ -273,11 +286,19 @@ class SitemapLayout
                     throw new LogicException('A sitemap index cannot contain more than 50000 child sitemaps.');
                 }
 
+                $part = 0;
+
+                while (isset($parts[$group][$part])) {
+                    $part++;
+                }
+
                 $usage[$nextNumber] = ['tags' => 0, 'bytes' => 0];
+                $parts[$group][$part] = true;
                 $connection->table('sitemap_segments')->insert([
-                    'segment' => $nextNumber, 'tags' => 0, 'bytes' => 0, 'hash' => '', 'size' => 0, 'dirty' => true,
+                    'segment' => $nextNumber, 'file_group' => $group, 'part' => $part,
+                    'tags' => 0, 'bytes' => 0, 'hash' => '', 'size' => 0, 'dirty' => true,
                 ]);
-                $candidates = [$nextNumber];
+                $candidates[$group] = [$nextNumber];
             }
 
             $usage[$segment] = [
@@ -356,7 +377,6 @@ class SitemapLayout
             && $used['bytes'] <= $options->maxBytesPerSitemap - $this->renderer->urlSetBytes($options);
     }
 
-    /** The lowest segment whose rows changed since it was last assembled, if any. */
     /**
      * Assemble the child sitemaps stored as the given files again, e.g. because the disk lost them.
      *
@@ -369,6 +389,7 @@ class SitemapLayout
         }
     }
 
+    /** The lowest segment whose rows changed since it was last assembled, if any. */
     public function nextDirtySegment(Connection $connection): ?int
     {
         $segment = $connection->table('sitemap_segments')->useWritePdo()->where('dirty', true)->min('segment');
@@ -438,7 +459,8 @@ class SitemapLayout
      */
     public function files(Connection $connection, SitemapRenderOptions $options): SitemapFiles
     {
-        $segments = $connection->table('sitemap_segments')->orderBy('segment')->get(['segment', 'hash', 'size', 'modified_at']);
+        $segments = $connection->table('sitemap_segments')->orderBy('file_group')->orderBy('part')
+            ->get(['file_group', 'part', 'hash', 'size', 'modified_at']);
         $files = new SitemapFiles;
 
         if ($segments->isEmpty()) {
@@ -447,26 +469,23 @@ class SitemapLayout
             return $files;
         }
 
-        $single = $segments->count() === 1;
-        $modifiedAt = [];
+        // Grouped URLs always get an index, so their group's file names stay stable.
+        $single = $segments->count() === 1 && (string) $segments->first()->file_group === '';
+        $index = [];
 
         foreach ($segments as $segment) {
-            $number = (int) $segment->segment;
-            $name = $single ? 'sitemap.xml' : self::segmentName($number);
+            $group = (string) $segment->file_group;
+            $part = (int) $segment->part;
+            $name = $single ? 'sitemap.xml' : SitemapGroup::fileName($group, $part);
             $files->expect($name, (string) $segment->hash, (int) $segment->size);
-            $modifiedAt[$number] = Carbon::parse((string) $segment->modified_at);
+            $index[] = ['url' => $options->fileUrl($group, $part), 'lastModified' => Carbon::parse((string) $segment->modified_at)];
         }
 
         if (! $single) {
-            $files->add('sitemap.xml', $this->renderer->assembleIndex($modifiedAt, $options));
+            $files->add('sitemap.xml', $this->renderer->assembleIndex($index, $options));
         }
 
         return $files;
-    }
-
-    private static function segmentName(int $segment): string
-    {
-        return "sitemap_{$segment}.xml";
     }
 
     /** @return iterable<string> */

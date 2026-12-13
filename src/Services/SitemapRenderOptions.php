@@ -21,6 +21,7 @@ final readonly class SitemapRenderOptions
         public int $maxBytesPerSitemap,
         public ?string $stylesheetUrl,
         private string $chunkUrlTemplate,
+        private string $groupUrlTemplate,
     ) {}
 
     public static function fromConfiguration(): self
@@ -41,7 +42,9 @@ final readonly class SitemapRenderOptions
             throw new LogicException('The sitemap stylesheet URL must be a string or null.');
         }
 
-        return new self($limit, $byteLimit, $stylesheet, route('sitemap.chunk', ['index' => self::CHUNK_INDEX_PLACEHOLDER]));
+        return new self($limit, $byteLimit, $stylesheet, route('sitemap.chunk', ['index' => self::CHUNK_INDEX_PLACEHOLDER]),
+            route('sitemap.group', ['name' => self::CHUNK_INDEX_PLACEHOLDER]),
+        );
     }
 
     public static function fromSnapshot(mixed $options): self
@@ -54,19 +57,22 @@ final readonly class SitemapRenderOptions
         $byteLimit = $options['max_bytes_per_sitemap'] ?? self::MAX_SITEMAP_BYTES;
         $stylesheet = $options['stylesheet_url'] ?? null;
         $template = $options['chunk_url_template'] ?? null;
+        $groupTemplate = $options['group_url_template'] ?? null;
 
         if (! self::validLimit($limit)
             || ! self::validByteLimit($byteLimit)
             || ($stylesheet !== null && ! is_string($stylesheet))
             || ! is_string($template)
-            || ! str_contains($template, self::CHUNK_INDEX_PLACEHOLDER)) {
+            || ! str_contains($template, self::CHUNK_INDEX_PLACEHOLDER)
+            || ! is_string($groupTemplate)
+            || ! str_contains($groupTemplate, self::CHUNK_INDEX_PLACEHOLDER)) {
             throw new RuntimeException('The persisted sitemap snapshot has invalid render options.');
         }
 
-        return new self($limit, $byteLimit, $stylesheet, $template);
+        return new self($limit, $byteLimit, $stylesheet, $template, $groupTemplate);
     }
 
-    /** @return array{max_tags_per_sitemap: int, max_bytes_per_sitemap: int, stylesheet_url: ?string, chunk_url_template: string} */
+    /** @return array{max_tags_per_sitemap: int, max_bytes_per_sitemap: int, stylesheet_url: ?string, chunk_url_template: string, group_url_template: string} */
     public function toSnapshot(): array
     {
         return [
@@ -74,12 +80,18 @@ final readonly class SitemapRenderOptions
             'max_bytes_per_sitemap' => $this->maxBytesPerSitemap,
             'stylesheet_url' => $this->stylesheetUrl,
             'chunk_url_template' => $this->chunkUrlTemplate,
+            'group_url_template' => $this->groupUrlTemplate,
         ];
     }
 
-    public function chunkUrl(int $index): string
+    /** The URL of the child sitemap of the group's part; see SitemapGroup. */
+    public function fileUrl(string $group, int $part): string
     {
-        return str_replace(self::CHUNK_INDEX_PLACEHOLDER, (string) $index, $this->chunkUrlTemplate);
+        return str_replace(
+            self::CHUNK_INDEX_PLACEHOLDER,
+            SitemapGroup::routeParameter($group, $part),
+            $group === '' ? $this->chunkUrlTemplate : $this->groupUrlTemplate,
+        );
     }
 
     /** @phpstan-assert-if-true int $limit */

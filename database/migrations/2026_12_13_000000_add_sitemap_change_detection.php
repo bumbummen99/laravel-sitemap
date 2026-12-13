@@ -41,6 +41,23 @@ return new class extends Migration
         }
         Schema::drop('sitemap_file_chunks');
 
+        // Entries may list their URLs in named groups of child sitemaps, e.g. one per day of posts.
+        foreach (['sitemap_urls', 'sitemap_staged_urls'] as $urls) {
+            Schema::table($urls, function (Blueprint $table): void {
+                $table->string('file_group', 64)->default('');
+            });
+        }
+
+        // A segment's file is named after its group and its part within the group.
+        Schema::table('sitemap_segments', function (Blueprint $table): void {
+            $table->string('file_group', 64)->default('');
+            $table->unsignedInteger('part')->default(0);
+        });
+        DB::table('sitemap_segments')->update(['part' => DB::raw('segment')]);
+        Schema::table('sitemap_segments', function (Blueprint $table): void {
+            $table->unique(['file_group', 'part']);
+        });
+
         // Which records show which media owner's files, e.g. posts embedding library items.
         Schema::create('sitemap_media_usages', function (Blueprint $table): void {
             $table->id();
@@ -56,6 +73,19 @@ return new class extends Migration
     public function down(): void
     {
         Schema::dropIfExists('sitemap_media_usages');
+
+        Schema::table('sitemap_segments', function (Blueprint $table): void {
+            $table->dropUnique(['file_group', 'part']);
+        });
+        Schema::table('sitemap_segments', function (Blueprint $table): void {
+            $table->dropColumn(['file_group', 'part']);
+        });
+
+        foreach (['sitemap_urls', 'sitemap_staged_urls'] as $urls) {
+            Schema::table($urls, function (Blueprint $table): void {
+                $table->dropColumn('file_group');
+            });
+        }
 
         // The files stay on the disk; the next full build stores them in the database again.
         Schema::create('sitemap_file_chunks', function (Blueprint $table): void {

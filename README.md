@@ -143,6 +143,24 @@ class PublishedPostsEntry extends EloquentSitemapEntry
 
 The optional `stylesheet_url` is applied to sitemap XML and sitemap indexes. `max_tags_per_sitemap` defaults to 50,000 and accepts values from 1 through 50,000. `max_bytes_per_sitemap` defaults to 50,000,000 bytes (50 MB) and accepts values from 1 through 50,000,000. Files are split when either limit is reached, keeping each child sitemap and the index within the protocol size limit. If one URL fragment or the index itself cannot fit, the build fails and the previous publication remains available. When a sitemap is split, `/sitemap.xml` serves an index and numbered children such as `/sitemap_0.xml`; otherwise it serves a regular URL set. URLs keep their child sitemap across builds: new URLs fill free space, and a removed URL leaves its child shorter rather than shifting every later URL. A build re-assembles only the children whose URLs changed, and each index `lastmod` is the time that child's content last changed, so crawlers re-fetch only changed children. Individual URL `lastmod` values remain unchanged. A URL listed by several entries appears once; when the listed copy disappears, a remaining duplicate takes its place. Changing `max_tags_per_sitemap` or `max_bytes_per_sitemap` re-places every URL in the next build.
 
+By default the package keeps one file and splits it only by size. To split URLs by your own rule, for example one child sitemap per day of posts, put them in named groups. Set the `$sitemapGroup` property for all URLs of an entry, or override `sitemapGroupFor(Model $model)` on an `EloquentSitemapEntry` to group each model:
+
+```php
+use Illuminate\Database\Eloquent\Model;
+
+class PublishedPostsEntry extends EloquentSitemapEntry
+{
+    // ...
+
+    protected function sitemapGroupFor(Model $model): ?string
+    {
+        return 'posts-'.$model->published_at->format('Y-m-d');
+    }
+}
+```
+
+Each group is served as `/sitemap-{group}.xml`, e.g. `/sitemap-posts-2026-01-01.xml`. A group exceeding the size limits continues in `/sitemap-{group}_1.xml` and so on. Ungrouped URLs keep the numbered `/sitemap_N.xml` children. As soon as any URL has a group, `/sitemap.xml` serves an index listing the ungrouped children first, then the groups in alphabetical order. A group name is a lowercase slug of up to 64 letters, digits and dashes; any other name fails the build. Derive groups from values that rarely change, such as the publication date rather than `updated_at`: moving a URL to another group re-assembles both groups. Custom entries implement the `SkyRaptor\LaravelSitemap\Contracts\GroupedSitemapEntry` contract and return the group of each `Url` from `sitemapGroup(Url $url)`. Return `null` for an ungrouped URL.
+
 `modificationPage()` identifies which recorded changes should refresh an entry. It does not replace a dynamic URL's per-model `lastmod`. Fixed URLs use the recorded page modification time, or fall back to the latest tracked model update. Set `deployment_baseline` to `true` to also consider the date of the last `php artisan sitemap:generate --deployment` for fixed URLs without a recorded change. A later deployment does not overwrite recorded page dates or dates on per-model URLs. When no date is known, `lastmod` is omitted. Entries without a modification page may only use deployment strategies.
 
 ### Change strategies

@@ -36,6 +36,11 @@ class SitemapController
         return $this->serve($request, "sitemap_{$index}.xml");
     }
 
+    public function group(Request $request, string $name): Response
+    {
+        return $this->serve($request, "sitemap-{$name}.xml");
+    }
+
     private function serve(Request $request, string $filename): Response
     {
         $cachePolicy = SitemapCachePolicy::fromConfiguration();

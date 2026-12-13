@@ -13,6 +13,7 @@
 - Add `RichContentMedia` for Filament Media Library's `MediaLibraryItemDriver`, reading items embedded in `RichEditor` content.
 - The sitemap cache holds only the publication pointer; servers read files they have not copied locally from the disk. **Breaking:** the local copy is always used; replace `local_copy.enabled` and `local_copy.path` with `local_copy_path`.
 - Sitemap XML is stored on the filesystem disk named by the new `disk` option (default `local`) instead of the database; the migration moves stored files there and drops `sitemap_file_chunks`. Files missing on the disk, e.g. after restoring only the database, are reported and stored again by one full rebuild.
+- Group URLs into named child sitemaps served as `/sitemap-{group}.xml`, e.g. one per day of posts, with the `$sitemapGroup` entry property, the `sitemapGroupFor()` hook and the `GroupedSitemapEntry` contract. Groups exceeding the size limits continue in numbered parts. Without groups, sitemaps are split by size only, as before.
 
 ## [v0.1.0](https://github.com/skyraptor/laravel-sitemap/compare/...v0.1.0) - 202x-xx-xx
 
