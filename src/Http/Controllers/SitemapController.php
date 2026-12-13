@@ -73,7 +73,7 @@ class SitemapController
     }
 
     /**
-     * Serve the published sitemap; warm reads need no database. On a cache miss, also queue
+     * Serve the published sitemap; warm reads need no database. When reading from the database, also queue
      * a rebuild if there is no sitemap yet or pending work, unless a build is already on its way.
      */
     private function publishedOrQueued(string $filename): ?PublishedFile
@@ -84,7 +84,7 @@ class SitemapController
             return $file;
         }
 
-        $file = $this->reader->restored($filename);
+        $file = $this->reader->stored($filename);
 
         if ($file !== null && ! SitemapChange::hasPending()) {
             return $file;

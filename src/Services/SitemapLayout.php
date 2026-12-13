@@ -357,6 +357,18 @@ class SitemapLayout
     }
 
     /** The lowest segment whose rows changed since it was last assembled, if any. */
+    /**
+     * Assemble the child sitemaps stored as the given files again, e.g. because the disk lost them.
+     *
+     * @param  list<string>  $hashes
+     */
+    public function reassemble(Connection $connection, array $hashes): void
+    {
+        foreach (array_chunk($hashes, 500) as $batch) {
+            $connection->table('sitemap_segments')->whereIn('hash', $batch)->update(['dirty' => true]);
+        }
+    }
+
     public function nextDirtySegment(Connection $connection): ?int
     {
         $segment = $connection->table('sitemap_segments')->useWritePdo()->where('dirty', true)->min('segment');
@@ -421,12 +433,10 @@ class SitemapLayout
     }
 
     /**
-     * The published files: the given streams, the other segments as expected hashes, which the
-     * cache holds from the build that last changed them.
-     *
-     * @param  array<int, TemporarySitemapStream>  $streams
+     * The files to publish: the index, or the single child sitemap, and every child sitemap by the
+     * hash of the file the database holds since the build that last changed it.
      */
-    public function files(Connection $connection, SitemapRenderOptions $options, array $streams = []): SitemapFiles
+    public function files(Connection $connection, SitemapRenderOptions $options): SitemapFiles
     {
         $segments = $connection->table('sitemap_segments')->orderBy('segment')->get(['segment', 'hash', 'size', 'modified_at']);
         $files = new SitemapFiles;
@@ -443,32 +453,13 @@ class SitemapLayout
         foreach ($segments as $segment) {
             $number = (int) $segment->segment;
             $name = $single ? 'sitemap.xml' : self::segmentName($number);
-            $stream = $streams[$number] ?? null;
-            $stream === null
-                ? $files->expect($name, (string) $segment->hash, (int) $segment->size)
-                : $files->add($name, $stream);
+            $files->expect($name, (string) $segment->hash, (int) $segment->size);
             $modifiedAt[$number] = Carbon::parse((string) $segment->modified_at);
         }
 
         if (! $single) {
             $files->add('sitemap.xml', $this->renderer->assembleIndex($modifiedAt, $options));
         }
-
-        return $files;
-    }
-
-    /**
-     * The assembled files so far and the given one, so cache cleanup keeps them until the build publishes.
-     */
-    public function assembledFiles(Connection $connection, int $segment, TemporarySitemapStream $stream): SitemapFiles
-    {
-        $files = new SitemapFiles;
-
-        foreach ($connection->table('sitemap_segments')->where('dirty', false)->where('hash', '!=', '')->get(['segment', 'hash', 'size']) as $assembled) {
-            $files->expect(self::segmentName((int) $assembled->segment), (string) $assembled->hash, (int) $assembled->size);
-        }
-
-        $files->add(self::segmentName($segment), $stream);
 
         return $files;
     }

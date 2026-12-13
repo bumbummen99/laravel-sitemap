@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Tests\Fixtures;
 
+use SkyRaptor\LaravelSitemap\ChangeStrategies\EloquentModelChanges;
 use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
 
 class SitemapTestEntry extends SitemapEntry
@@ -13,10 +14,9 @@ class SitemapTestEntry extends SitemapEntry
         return 'test';
     }
 
-    /** @return list<class-string<SitemapTestModel>> */
-    public function trackedModels(): array
+    public function changeStrategies(): array
     {
-        return [SitemapTestModel::class];
+        return [new EloquentModelChanges([SitemapTestModel::class])];
     }
 
     public function getUrl(): string

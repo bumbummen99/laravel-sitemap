@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Tests\Fixtures;
 
 use Illuminate\Database\Eloquent\Builder;
+use SkyRaptor\LaravelSitemap\ChangeStrategies\EloquentModelChanges;
 use SkyRaptor\LaravelSitemap\Entries\EloquentSitemapEntry;
 
 class SitemapPostsEntry extends EloquentSitemapEntry
@@ -14,10 +15,9 @@ class SitemapPostsEntry extends EloquentSitemapEntry
         return 'posts';
     }
 
-    /** @return list<class-string<SitemapTestModel>> */
-    public function trackedModels(): array
+    public function changeStrategies(): array
     {
-        return [SitemapTestModel::class];
+        return [new EloquentModelChanges([SitemapTestModel::class])];
     }
 
     /** @return Builder<SitemapTestModel> */

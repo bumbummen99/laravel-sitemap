@@ -19,6 +19,8 @@ abstract class TestCase extends Orchestra
 {
     protected string $localSitemapPath;
 
+    protected string $sitemapDiskPath;
+
     protected function defineEnvironment($app): void
     {
         // Testbench's default queue is sync; most tests exercise the queued workflow explicitly.
@@ -26,7 +28,10 @@ abstract class TestCase extends Orchestra
 
         // Isolate each test's local copies: snapshot revisions and publications restart with the database.
         $this->localSitemapPath = __DIR__.DIRECTORY_SEPARATOR.'.sitemap-'.bin2hex(random_bytes(8));
-        $app['config']->set('laravel-sitemap.local_copy.path', $this->localSitemapPath);
+        $app['config']->set('laravel-sitemap.local_copy_path', $this->localSitemapPath);
+        $this->sitemapDiskPath = __DIR__.DIRECTORY_SEPARATOR.'.sitemap-'.bin2hex(random_bytes(8));
+        $app['config']->set('filesystems.disks.sitemap-test', ['driver' => 'local', 'root' => $this->sitemapDiskPath]);
+        $app['config']->set('laravel-sitemap.disk', 'sitemap-test');
 
         if (getenv('SITEMAP_TEST_MYSQL') === '1') {
             $app['config']->set('database.connections.testing', $app['config']->get('database.connections.mysql'));
@@ -48,15 +53,17 @@ abstract class TestCase extends Orchestra
         try {
             parent::tearDown();
         } finally {
-            if (isset($this->localSitemapPath)
-                && dirname($this->localSitemapPath) === __DIR__
-                && preg_match('/\A\.sitemap-[a-f0-9]{16}\z/', basename($this->localSitemapPath)) === 1) {
+            foreach ([$this->localSitemapPath ?? null, $this->sitemapDiskPath ?? null] as $path) {
+                if ($path === null || dirname($path) !== __DIR__ || preg_match('/\A\.sitemap-[a-f0-9]{16}\z/', basename($path)) !== 1) {
+                    continue;
+                }
+
                 $files = new Filesystem;
 
-                if (is_link($this->localSitemapPath) || is_file($this->localSitemapPath)) {
-                    $files->delete($this->localSitemapPath);
+                if (is_link($path) || is_file($path)) {
+                    $files->delete($path);
                 } else {
-                    $files->deleteDirectory($this->localSitemapPath);
+                    $files->deleteDirectory($path);
                 }
             }
         }

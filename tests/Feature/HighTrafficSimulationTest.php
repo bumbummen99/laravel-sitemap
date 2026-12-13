@@ -2,8 +2,9 @@
 
 declare(strict_types=1);
 
-use Illuminate\Cache\Events\WritingKey;
 use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Exceptions\Handler;
 use Illuminate\Queue\Events\JobExceptionOccurred;
@@ -21,10 +22,8 @@ use SkyRaptor\LaravelSitemap\Enums\GenerationAttempt;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Jobs\RenderSitemapEntry;
 use SkyRaptor\LaravelSitemap\Models\SitemapChange;
-use SkyRaptor\LaravelSitemap\Services\CachedPublications;
-use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
-use SkyRaptor\LaravelSitemap\Services\PublicationId;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
+use SkyRaptor\LaravelSitemap\Services\SitemapDependencies;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotStore;
@@ -172,7 +171,7 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
     $newestLastModified = [];
     $timestamps = ['' => 0];
     $crawl = function (int $server) use (&$servers, &$highestRevision, &$contentByRevision, &$newestLastModified, &$timestamps, $locations, $where): ?array {
-        config(['laravel-sitemap.local_copy.path' => $servers[$server]]);
+        config(['laravel-sitemap.local_copy_path' => $servers[$server]]);
         $revisionBefore = app(SitemapSnapshotCache::class)->activePublicationId()?->revision;
         $response = $this->get('/sitemap.xml');
 
@@ -257,7 +256,7 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
         }
 
         $now = now();
-        $pages = app(LaravelSitemap::class)->pagesForModel(new SitemapTestModel, 'updated');
+        $pages = array_values(array_unique(array_column(app(SitemapDependencies::class)->changesForModel(new SitemapTestModel, 'updated'), 'page')));
         $creates = intdiv($writes, 400);
         $toggles = intdiv($writes, 50);
         $deletes = intdiv($writes, 1000);
@@ -403,45 +402,57 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
     }));
     config(['laravel-sitemap.entries' => [SitemapTestEntry::class, SimulatedPostsEntry::class]]);
 
-    $staged = [];
     $raceNextRestore = false;
-    Event::listen(WritingKey::class, function (WritingKey $event) use (&$staged, &$raceNextRestore, &$inBuild, &$lockLost, &$exercised, &$runningJobs, $random, $where, $worker, $options, $dueJobs): void {
-        if ($event->storeName !== 'sitemap' || preg_match('/\Asitemap:publication:(\d+-[a-f0-9]{32})\z/', $event->key, $matches) !== 1) {
+    $filesStored = false;
+    $contend = function () use (&$inBuild, &$exercised, $where, $worker, $options, $dueJobs): void {
+        // Another worker server takes the job queued by a new change and finds this build publishing.
+        $exercised['contended workers']++;
+        $inBuild = true;
+
+        try {
+            SitemapTestModel::query()->create(['published' => true]);
+            $this->travel(GenerateSitemap::debounceSeconds() + 1)->seconds();
+            $this->assertTrue($dueJobs(), 'A change queued no build'.$where());
+            $worker->runNextJob('database', 'default', $options);
+            $this->assertSame(GenerationAttempt::LockHeld, app(SitemapGenerator::class)->tryGeneratePending(), 'Two workers built at once'.$where());
+        } finally {
+            $inBuild = false;
+        }
+    };
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use (&$filesStored, &$raceNextRestore, &$inBuild, &$exercised, &$runningJobs, $where): void {
+        $sql = strtolower(ltrim($query->sql));
+
+        if (str_starts_with($sql, 'insert') && str_contains($sql, 'sitemap_snapshots')) {
+            $filesStored = true;
+
             return;
         }
 
-        $staged[$matches[1]] = true;
+        if (! $raceNextRestore || $inBuild || $runningJobs !== [] || ! str_starts_with($sql, 'select') || ! str_contains($sql, 'sitemap_published_files')) {
+            return;
+        }
+
+        // A frontend is reading the stored files after a lost cache; a worker publishes newer ones first.
+        $raceNextRestore = false;
+        $exercised['racing restores']++;
+        $inBuild = true;
+
+        try {
+            SitemapTestModel::query()->create(['published' => true]);
+            $this->assertNotSame(GenerationAttempt::LockHeld, app(SitemapGenerator::class)->tryGeneratePending(), 'A worker could not build during a restore'.$where());
+        } finally {
+            $inBuild = false;
+        }
+    });
+    Event::listen(TransactionCommitted::class, function (TransactionCommitted $event) use (&$filesStored, &$inBuild, &$lockLost, &$runningJobs, $random, $contend): void {
+        if (! $filesStored || $event->connection->transactionLevel() !== 0) {
+            return;
+        }
+
+        $filesStored = false;
 
         if (! $inBuild && ! $lockLost && end($runningJobs) === GenerateSitemap::class && $random->getInt(1, 100) <= 30) {
-            // Another worker server takes the job queued by a new change and finds this build publishing.
-            $exercised['contended workers']++;
-            $inBuild = true;
-
-            try {
-                SitemapTestModel::query()->create(['published' => true]);
-                $this->travel(GenerateSitemap::debounceSeconds() + 1)->seconds();
-                $this->assertTrue($dueJobs(), 'A change queued no build'.$where());
-                $worker->runNextJob('database', 'default', $options);
-                $this->assertSame(GenerationAttempt::LockHeld, app(SitemapGenerator::class)->tryGeneratePending(), 'Two workers built at once'.$where());
-            } finally {
-                $inBuild = false;
-            }
-
-            return;
-        }
-
-        if ($raceNextRestore && ! $inBuild) {
-            // A frontend is warming the cache from the snapshot it read; a worker publishes a newer one first.
-            $raceNextRestore = false;
-            $exercised['racing restores']++;
-            $inBuild = true;
-
-            try {
-                SitemapTestModel::query()->create(['published' => true]);
-                $this->assertNotSame(GenerationAttempt::LockHeld, app(SitemapGenerator::class)->tryGeneratePending(), 'A worker could not build during a restore'.$where());
-            } finally {
-                $inBuild = false;
-            }
+            $contend();
         }
     });
 
@@ -559,16 +570,11 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
         ->and(DB::table('sitemap_staged_urls')->count())->toBe(0)
         ->and(DB::table('sitemap_urls')->where(fn ($query) => $query->whereNull('segment')->orWhere('segment', '<', 0))->count())->toBe(0);
 
-    // No leftovers: only the active publication remains in the cache, and no staged URLs.
-    $active = app(SitemapSnapshotCache::class)->activePublicationId();
-    $publications = app(CachedPublications::class);
-    expect($active)->not->toBeNull()
-        ->and(array_keys(sitemapCacheStore()->get('sitemap:publications')))->toBe([$active?->value]);
-    foreach (array_keys($staged) as $publicationId) {
-        if ($publicationId !== $active?->value) {
-            expect($publications->read(new PublicationId($publicationId)))->toBeNull();
-        }
-    }
+    // No leftovers: the cache names the published publication, and only its files are stored.
+    expect(app(SitemapSnapshotCache::class)->activePublicationId())->toEqual(app(SitemapSnapshotStore::class)->publishedPublication())
+        ->and(storedSitemapFiles())->toBe(
+            DB::table('sitemap_published_files')->pluck('hash')->merge(DB::table('sitemap_segments')->pluck('hash'))->unique()->sort()->values()->all(),
+        );
 
     foreach ($servers as $directory) {
         $copies = File::directories($directory);

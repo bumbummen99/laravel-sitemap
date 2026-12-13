@@ -31,7 +31,7 @@ enum BuildStep: string
     /** Place unplaced URLs in child sitemaps with room. */
     case Place = 'place';
 
-    /** Re-assemble each changed child sitemap, upload it to the cache and store it. */
+    /** Re-assemble each changed child sitemap and store it on the disk. */
     case Assemble = 'assemble';
 
     /** Commit the snapshot, consume the changes and point readers at the new files. */

@@ -32,17 +32,6 @@ class SitemapChanges
     }
 
     /**
-     * Record a changed model, so builds re-render only its URLs in entries that list this model.
-     *
-     * @param  list<string>  $pages
-     */
-    public static function recordModel(array $pages, Model $model): void
-    {
-        // A changed primary key outdates the URLs rendered for the old key too.
-        self::recordKeys($pages, $model::class, [$model->getKey(), $model->getOriginal($model->getKeyName())], $model->getConnectionName());
-    }
-
-    /**
      * Record changed models by key, e.g. after a bulk update or direct SQL, so builds re-render
      * only their URLs. Keys that cannot be stored change their pages as a whole.
      *

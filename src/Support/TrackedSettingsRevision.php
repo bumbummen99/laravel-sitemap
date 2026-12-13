@@ -6,7 +6,7 @@ namespace SkyRaptor\LaravelSitemap\Support;
 
 use LogicException;
 use SkyRaptor\LaravelSitemap\Models\PageModification;
-use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
+use SkyRaptor\LaravelSitemap\Services\SitemapDependencies;
 use Spatie\LaravelSettings\Settings;
 
 class TrackedSettingsRevision
@@ -14,7 +14,7 @@ class TrackedSettingsRevision
     /** @param class-string<Settings> $settingsClass */
     public static function for(string $settingsClass): string
     {
-        $pages = app(LaravelSitemap::class)->pagesForSettings($settingsClass);
+        $pages = app(SitemapDependencies::class)->pagesForSettings($settingsClass);
 
         if ($pages === []) {
             throw new LogicException("No sitemap pages track settings {$settingsClass}.");

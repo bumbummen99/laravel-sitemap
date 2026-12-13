@@ -48,6 +48,8 @@ class SettingsIntegrationTest extends TestCase
             'entries' => [SettingsEntry::class],
             'generation' => 'queue',
             'cache_store' => 'array',
+            'disk' => 'sitemap-test',
+            'local_copy_path' => $this->localSitemapPath,
             'settings_integration' => true,
         ]);
     }

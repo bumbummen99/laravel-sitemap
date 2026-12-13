@@ -14,6 +14,11 @@ return [
 
     'deployment_baseline' => false,
 
+    // Identifies the deployed code and content, e.g. env('SITEMAP_RELEASE') set to the commit hash.
+    // When set, `sitemap:generate --deployment` skips change detection for a release it already
+    // synchronized. Leave it null to check every deployment.
+    'release' => null,
+
     // 'queue' rebuilds on a worker; 'request' rebuilds in the next sitemap request;
     // 'auto' uses 'request' when the default queue connection is sync.
     'generation' => 'auto',
@@ -22,14 +27,17 @@ return [
     // meanwhile join that build, so bursts of writes cause at most one build per interval.
     'debounce' => 10,
 
+    // Holds only a small pointer to the active publication, change markers and locks.
     'cache_store' => 'redis',
 
-    // Each server or container keeps a copy of the active sitemap on local disk, so warm requests
-    // read only a small pointer from the cache store. A null path uses storage/framework/sitemap.
-    'local_copy' => [
-        'enabled' => true,
-        'path' => null,
-    ],
+    // The filesystem disk storing the published XML files, named by content hash under sitemap/.
+    // Every server must reach the same disk, e.g. 's3' when running more than one server.
+    'disk' => 'local',
+
+    // Each server or container keeps a copy of the active sitemap on local disk, filled from the
+    // configured disk on first use, so warm requests read only a small pointer from the cache store.
+    // The directory must be writable; null uses storage/framework/sitemap.
+    'local_copy_path' => null,
 
     'stylesheet_url' => null,
 
@@ -48,6 +56,9 @@ return [
 
     'settings_integration' => false,
 
-    // The Spatie media owner model whose keys entries look up in usesMedia().
+    // Optional, requires spatie/laravel-medialibrary: the model owning the media, e.g. Post::class,
+    // a library model such as Filament Media Library's MediaLibraryItem::class, or a list of owners.
+    // A media change re-renders that owner's URLs, records showing it (UsesSitemapMedia) and entries
+    // with a MediaChanges strategy for the owner.
     'media_owner' => null,
 ];

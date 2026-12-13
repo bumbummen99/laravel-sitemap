@@ -4,16 +4,18 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Providers;
 
-use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 use LogicException;
-use SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges;
 use SkyRaptor\LaravelSitemap\Console\Commands\GenerateSitemapCommand;
+use SkyRaptor\LaravelSitemap\Console\Commands\IndexSitemapMediaCommand;
 use SkyRaptor\LaravelSitemap\Console\Commands\RecoverSitemapCommand;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
-use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
+use SkyRaptor\LaravelSitemap\Services\SitemapArtifactStates;
+use SkyRaptor\LaravelSitemap\Services\SitemapEntries;
 use SkyRaptor\LaravelSitemap\Support\DeferredMediaChanges;
+use SkyRaptor\LaravelSitemap\Support\MediaOwners;
+use SkyRaptor\LaravelSitemap\Support\MediaUsageTracking;
+use SkyRaptor\LaravelSitemap\Support\ModelChangeTracking;
 use SkyRaptor\LaravelSitemap\Support\RevisionedSettingsCacheFactory;
 use SkyRaptor\LaravelSitemap\Support\SpatieMediaTracking;
 use Spatie\LaravelSettings\LaravelSettingsServiceProvider;
@@ -27,7 +29,9 @@ class LaravelSitemapServiceProvider extends ServiceProvider
         $this->mergeConfigFrom(__DIR__.'/../../config/laravel-sitemap.php', 'laravel-sitemap');
 
         $this->app->singleton(LaravelSitemap::class);
+        $this->app->singleton(SitemapEntries::class);
         $this->app->scoped(DeferredMediaChanges::class);
+        $this->app->scoped(SitemapArtifactStates::class);
         $this->app->booting(function (): void {
             $this->registerSettingsIntegration();
         });
@@ -66,28 +70,11 @@ class LaravelSitemapServiceProvider extends ServiceProvider
         $this->loadRoutesFrom(__DIR__.'/../../routes/laravel-sitemap.php');
         $this->loadViewsFrom(__DIR__.'/../../resources/views', 'laravel-sitemap');
 
-        foreach (['created', 'updated', 'deleted'] as $event) {
-            Event::listen("eloquent.{$event}: *", static function (string $name, array $payload) use ($event): void {
-                $model = $payload[0] ?? null;
+        ModelChangeTracking::register();
 
-                if (! $model instanceof Model) {
-                    return;
-                }
-
-                $pages = app(LaravelSitemap::class)->pagesForModel($model, $event);
-
-                // Preserve the transactional trait's behavior for operations it does not wrap.
-                if ($pages === [] || (in_array(TracksSitemapChanges::class, class_uses_recursive($model), true)
-                    && $model->getConnection()->transactionLevel() === 0)) {
-                    return;
-                }
-
-                SitemapChanges::recordModel($pages, $model);
-            });
-        }
-
-        if (config('laravel-sitemap.media_owner') !== null) {
+        if (MediaOwners::fromConfiguration()->owners !== []) {
             $this->app->make(SpatieMediaTracking::class)->register();
+            MediaUsageTracking::register();
         }
 
         if (! $this->app->runningInConsole()) {
@@ -115,6 +102,7 @@ class LaravelSitemapServiceProvider extends ServiceProvider
 
         $this->commands([
             GenerateSitemapCommand::class,
+            IndexSitemapMediaCommand::class,
             RecoverSitemapCommand::class,
         ]);
     }

@@ -542,7 +542,7 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
 
     $active = app(SitemapSnapshotCache::class)->activePublicationId();
     expect($active?->revision)->toBe($publishedRevision())
-        ->and(array_keys(sitemapCacheStore()->get('sitemap:publications') ?? []))->toBe([$active?->value]);
+        ->and($active)->toEqual(app(SitemapSnapshotStore::class)->publishedPublication());
 
     foreach ($frontends as $frontend) {
         $copies = File::directories($frontend['copy']);

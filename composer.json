@@ -23,16 +23,18 @@
     },
     "require-dev": {
         "larastan/larastan": "^3.9",
-        "laravel/pint": "^1.29",
         "laravel/pao": "^1.0",
+        "laravel/pint": "^1.29",
         "orchestra/testbench": "^10.0||^11.0",
         "pestphp/pest": "^4.6||^5.0",
         "pestphp/pest-plugin-laravel": "^4.1||^5.0",
         "pestphp/pest-plugin-type-coverage": "^4.0||^5.0",
         "phpstan/extension-installer": "^1.4",
+        "spatie/laravel-medialibrary": "^11.21",
         "spatie/laravel-settings": "^3.10.2"
     },
     "suggest": {
+        "spatie/laravel-medialibrary": "^11.21 for the optional media tracking integration",
         "spatie/laravel-settings": "^3.10.2 for the optional tracked settings integration"
     },
     "autoload": {

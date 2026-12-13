@@ -1,0 +1,111 @@
+<?php
+
+declare(strict_types=1);
+
+namespace SkyRaptor\LaravelSitemap\Services;
+
+use Closure;
+use Illuminate\Database\Eloquent\Model;
+
+/**
+ * @internal Holds dependency declarations only, so the index can be reused safely across requests
+ * handled by the same PHP process without retaining entry instances or their closures.
+ */
+final class SitemapChangeIndex
+{
+    private static ?self $current = null;
+
+    private static ?string $currentKey = null;
+
+    /** @var array<class-string<Model>, list<non-empty-string>> */
+    private array $entriesByModel = [];
+
+    /** @var array<class-string, list<non-empty-string>> */
+    private array $entriesBySettings = [];
+
+    /** @var array<class-string<Model>, list<non-empty-string>> */
+    private array $entriesByMediaOwner;
+
+    /** @var array<class-string<Model>, list<non-empty-string>> */
+    private array $modelMatches = [];
+
+    /** @var array<class-string, list<non-empty-string>> */
+    private array $settingsMatches = [];
+
+    /** @var array<class-string<Model>, list<non-empty-string>> */
+    private array $mediaOwnerMatches = [];
+
+    /**
+     * @param  array<class-string<Model>, list<non-empty-string>>  $entriesByModel
+     * @param  array<class-string, list<non-empty-string>>  $entriesBySettings
+     * @param  array<class-string<Model>, list<non-empty-string>>  $entriesByMediaOwner
+     */
+    public function __construct(array $entriesByModel, array $entriesBySettings, array $entriesByMediaOwner)
+    {
+        $this->entriesByModel = $entriesByModel;
+        $this->entriesBySettings = $entriesBySettings;
+        $this->entriesByMediaOwner = $entriesByMediaOwner;
+    }
+
+    /** @param Closure(): self $build */
+    public static function remember(string $key, Closure $build): self
+    {
+        if (self::$currentKey !== $key || self::$current === null) {
+            self::$current = $build();
+            self::$currentKey = $key;
+        }
+
+        return self::$current;
+    }
+
+    /**
+     * @param  class-string<Model>  $model
+     * @return list<non-empty-string>
+     */
+    public function entriesForModel(string $model): array
+    {
+        return $this->modelMatches[$model] ??= $this->matchingEntries($model, $this->entriesByModel);
+    }
+
+    /**
+     * @param  class-string  $settings
+     * @return list<non-empty-string>
+     */
+    public function entriesForSettings(string $settings): array
+    {
+        return $this->settingsMatches[$settings] ??= $this->matchingEntries($settings, $this->entriesBySettings);
+    }
+
+    /** @return list<class-string<Model>> */
+    public function trackedModels(): array
+    {
+        return array_keys($this->entriesByModel);
+    }
+
+    /**
+     * @param  class-string<Model>  $owner
+     * @return list<non-empty-string>
+     */
+    public function entriesForMediaOwner(string $owner): array
+    {
+        return $this->mediaOwnerMatches[$owner] ??= $this->matchingEntries($owner, $this->entriesByMediaOwner);
+    }
+
+    /**
+     * @param  class-string  $class
+     * @param  array<class-string, list<non-empty-string>>  $dependencies
+     * @return list<non-empty-string>
+     */
+    private function matchingEntries(string $class, array $dependencies): array
+    {
+        $entries = [];
+
+        foreach ($dependencies as $dependency => $targets) {
+            if (is_a($class, $dependency, true)) {
+                array_push($entries, ...$targets);
+            }
+        }
+
+        return array_values(array_unique($entries));
+    }
+}

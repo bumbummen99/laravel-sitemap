@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Cache\Events\CacheHit;
 use Illuminate\Cache\Events\CacheMissed;
-use Illuminate\Cache\Events\WritingKey;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -97,7 +97,7 @@ it('keeps only the newest local publications', function (): void {
     expect(File::directories($this->localSitemapPath))->toHaveCount(2);
 });
 
-it('falls back to the cached payload when the local copy is missing', function (): void {
+it('reads the stored file when the local copy is missing', function (): void {
     Bus::dispatchNow(new GenerateSitemap);
     $published = $this->get('/sitemap.xml')->assertOk()->getContent();
     File::deleteDirectory($this->localSitemapPath);
@@ -107,7 +107,7 @@ it('falls back to the cached payload when the local copy is missing', function (
     expect(File::directories($this->localSitemapPath))->toHaveCount(1);
 });
 
-it('falls back to the cached payload when a local publication file disappears', function (): void {
+it('reads the stored file when a local publication file disappears', function (): void {
     Bus::dispatchNow(new GenerateSitemap);
     $published = $this->get('/sitemap.xml')->assertOk()->getContent();
     $publication = sitemapCacheStore()->get(SitemapSnapshotCache::CACHE_KEY);
@@ -122,60 +122,59 @@ it('falls back to the cached payload when a local publication file disappears', 
     expect(File::exists($localFile))->toBeTrue();
 });
 
-it('serves from the shared cache when the local copy is disabled or unwritable', function (bool $enabled): void {
+it('serves the stored file and reports the failure when the local copy is unwritable', function (): void {
     Exceptions::fake();
     File::put($this->localSitemapPath, 'not a directory');
-    config(['laravel-sitemap.local_copy.enabled' => $enabled]);
     Bus::dispatchNow(new GenerateSitemap);
 
-    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/previous', false);
-
-    if ($enabled) {
-        Exceptions::assertReported(RuntimeException::class);
-    } else {
-        Exceptions::assertNothingReported();
+    try {
+        $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/previous', false);
+    } finally {
+        File::delete($this->localSitemapPath);
     }
 
-    File::delete($this->localSitemapPath);
-})->with([
-    'disabled' => [false],
-    'unwritable' => [true],
-]);
+    Exceptions::assertReported(RuntimeException::class);
+});
 
-it('rejects an invalid local copy configuration', function (array $localCopy): void {
+it('rejects an invalid local copy path', function (mixed $path): void {
     Bus::dispatchNow(new GenerateSitemap);
-    config(['laravel-sitemap.local_copy' => $localCopy]);
+    config(['laravel-sitemap.local_copy_path' => $path]);
     $this->withoutExceptionHandling();
 
     expect(fn () => $this->get('/sitemap.xml'))->toThrow(LogicException::class);
 })->with([
-    'missing switch' => [[]],
-    'empty path' => [['enabled' => true, 'path' => '']],
+    'empty' => [''],
+    'not a string' => [['storage']],
 ]);
 
 it('never lets a cold read replace a newer publication', function (): void {
     Bus::dispatchNow(new GenerateSitemap);
     sitemapCacheStore()->flush();
+    File::deleteDirectory($this->localSitemapPath);
 
     $this->url = 'https://example.test/current';
     SitemapChanges::record([$this->entry->modificationPage()]);
     $store = sitemapCacheStore();
 
-    // Publish a newer build between restoring the snapshot and switching the cache pointer.
-    $published = false;
-    Event::listen(WritingKey::class, static function (WritingKey $event) use (&$published, $store): void {
-        if ($published || ! str_starts_with($event->key, 'sitemap:publication:')) {
+    // Publish a newer build after the cold read loaded its files but before it repairs the pointer.
+    $snapshotReads = 0;
+    Event::listen(QueryExecuted::class, static function (QueryExecuted $query) use (&$snapshotReads, $store): void {
+        if ($snapshotReads >= 2 || ! str_starts_with(strtolower($query->sql), 'select') || ! str_contains($query->sql, 'sitemap_snapshots')) {
             return;
         }
 
-        $published = true;
-        $store->lock(SitemapSnapshotCache::LOCK_KEY, SitemapSnapshotCache::LOCK_TTL_SECONDS)->forceRelease();
-        Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
+        if (++$snapshotReads === 2) {
+            $store->lock(SitemapSnapshotCache::LOCK_KEY, SitemapSnapshotCache::LOCK_TTL_SECONDS)->forceRelease();
+            Bus::dispatchNow(Queue::pushed(GenerateSitemap::class)->sole());
+        }
     });
 
-    $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/previous', false);
-    Event::forget(WritingKey::class);
+    try {
+        $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/previous', false);
+    } finally {
+        Event::forget(QueryExecuted::class);
+    }
 
-    expect($published)->toBeTrue();
+    expect($snapshotReads)->toBe(2);
     $this->get('/sitemap.xml')->assertOk()->assertSee('https://example.test/current', false);
 });

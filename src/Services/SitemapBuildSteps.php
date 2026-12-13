@@ -6,7 +6,6 @@ namespace SkyRaptor\LaravelSitemap\Services;
 
 use Illuminate\Database\Connection;
 use SkyRaptor\LaravelSitemap\Enums\BuildStep;
-use Throwable;
 
 /**
  * @internal Applies a rendered build to the stored URLs and the child sitemaps, one bounded batch
@@ -19,7 +18,6 @@ class SitemapBuildSteps
         private readonly SitemapBuildStore $builds,
         private readonly SitemapLayout $layout,
         private readonly StagedUrls $staged,
-        private readonly CachedPublications $publications,
         private readonly DurableSitemapFiles $files,
     ) {}
 
@@ -104,11 +102,11 @@ class SitemapBuildSteps
     }
 
     /**
-     * Re-assemble the lowest dirty child sitemap, and upload and store it if it changed. A child sitemap whose
+     * Re-assemble the lowest dirty child sitemap, and store it if it changed. A child sitemap whose
      * recorded usage turns out wrong or too large goes back to placement first.
      *
-     * The file is assembled and uploaded between two short transactions, so no database lock waits
-     * for the cache: the Assemble step changes no stored URL, so the child sitemap holds still.
+     * The file is assembled between two short transactions, so no database lock waits for the
+     * assembly: the Assemble step changes no stored URL, so the child sitemap holds still.
      */
     private function assemble(Connection $connection, SitemapBuild $build): ?BuildStep
     {
@@ -138,35 +136,22 @@ class SitemapBuildSteps
         }
 
         $stream = $this->layout->assemble($connection, $segment, $build->options);
-        $publication = $build->publication ?? PublicationId::forRevision(($build->revision ?? 0) + 1);
 
-        if ($stream !== null && $this->layout->storedHash($connection, $segment) !== $stream->hash()) {
-            // Uploaded before the new hash is recorded, so every recorded hash is in the cache.
-            try {
-                $this->publications->store($publication, $this->layout->assembledFiles($connection, $segment, $stream));
-            } catch (Throwable $exception) {
-                if ($build->publication === null) {
-                    $this->publications->discard($publication);
-                }
-
-                throw $exception;
-            }
-        }
-
-        return $this->locked($connection, $build->id, function (SitemapBuild $current) use ($connection, $segment, $stream, $publication): array {
+        return $this->locked($connection, $build->id, function (SitemapBuild $current) use ($connection, $segment, $stream): array {
             if ($current->step !== BuildStep::Assemble) {
                 return self::position($current);
             }
 
             $replaced = $this->layout->storedHash($connection, $segment);
 
-            // Stored before the new hash is recorded, so every recorded hash can be restored.
-            if ($stream !== null && $replaced !== null && $replaced !== $stream->hash()) {
-                $this->files->store($connection, $stream);
+            // Stored before the new hash is recorded, so every recorded hash can be read. Stored even
+            // when unchanged, which repairs a file the disk lost; stored files are not uploaded again.
+            if ($stream !== null && $replaced !== null) {
+                $this->files->store($stream);
             }
 
             if ($this->layout->storeSegment($connection, $segment, $stream)) {
-                $this->builds->markChanged($connection, $stream === null ? $current->publication : $publication);
+                $this->builds->markChanged($connection);
                 // Kept while the published sitemap still lists it.
                 $this->files->forget($connection, $replaced === '' ? [] : [(string) $replaced]);
             }

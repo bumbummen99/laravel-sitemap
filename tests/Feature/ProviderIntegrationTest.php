@@ -14,11 +14,13 @@ use Illuminate\Support\Facades\Schema;
 use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
+use SkyRaptor\LaravelSitemap\ChangeStrategies\EloquentModelChanges;
 use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Facades\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapPostsEntry;
+use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\TrackedFilamentReorderPage;
 use SkyRaptor\LaravelSitemap\Tests\TestCase;
@@ -114,6 +116,22 @@ class ProviderIntegrationTest extends TestCase
         Queue::assertPushed(GenerateSitemap::class);
     }
 
+    public function test_an_entry_may_also_list_a_shared_model_itself(): void
+    {
+        Queue::fake([GenerateSitemap::class]);
+        config([
+            'laravel-sitemap.entries' => [SitemapTestEntry::class],
+            'laravel-sitemap.shared.models' => [SitemapTestModel::class],
+        ]);
+
+        $saved = SitemapTestModel::query()->create(['published' => true]);
+
+        $this->assertSame(
+            [['page' => 'test', 'model' => SitemapTestModel::class, 'model_key' => (string) $saved->getKey()]],
+            DB::table('sitemap_changes')->get(['page', 'model', 'model_key'])->map(fn (object $change): array => (array) $change)->all(),
+        );
+    }
+
     public function test_filament_reordering_records_the_reordered_models(): void
     {
         Queue::fake([GenerateSitemap::class]);
@@ -177,9 +195,9 @@ class ProviderIntegrationTest extends TestCase
                 return 'https://example.test/';
             }
 
-            public function trackedModels(): array
+            public function changeStrategies(): array
             {
-                return [SitemapTestModel::class];
+                return [new EloquentModelChanges([SitemapTestModel::class])];
             }
         };
         config(['laravel-sitemap.entries' => [$entry::class], 'laravel-sitemap.deployment_baseline' => true]);

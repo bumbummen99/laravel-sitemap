@@ -7,6 +7,7 @@ namespace SkyRaptor\LaravelSitemap\Services;
 use Carbon\CarbonInterface;
 use LogicException;
 use RuntimeException;
+use SkyRaptor\LaravelSitemap\Contracts\DeploymentStrategy;
 use SkyRaptor\LaravelSitemap\Contracts\KeyedSitemapEntry;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use Spatie\Sitemap\Tags\Url;
@@ -18,6 +19,8 @@ class SitemapRenderer
 {
     private const string FRAGMENT_MARKER = '<!-- sitemap URL fragments -->';
 
+    public function __construct(private readonly SitemapEntries $entries) {}
+
     /**
      * Render the URL fragments of each of the entry's models by key, each URL once per model.
      * Without keys, render every model after the given key up to the until key, in key order; an entry that does not
@@ -28,22 +31,43 @@ class SitemapRenderer
      */
     public function renderItems(SitemapEntry $entry, ?array $keys = null, ?string $afterKey = null, ?string $untilKey = null): iterable
     {
+        $deployedAt = $this->deployedAt($entry);
         $items = $entry instanceof KeyedSitemapEntry ? $entry->urlsByItem($keys, $afterKey, $untilKey) : ['' => $entry->urls()];
 
         foreach ($items as $key => $urls) {
-            yield (string) $key => $this->renderUrls($entry, self::itemKey((string) $key), $urls);
+            yield (string) $key => $this->renderUrls($entry, self::itemKey((string) $key), $urls, $deployedAt);
         }
+    }
+
+    /** The latest change its deployment strategies report, which every URL of the entry reflects. */
+    private function deployedAt(SitemapEntry $entry): ?CarbonInterface
+    {
+        $latest = null;
+
+        foreach ($this->entries->strategiesOf($entry, DeploymentStrategy::class) as $strategy) {
+            $modifiedAt = $strategy->lastModifiedAt($entry::class);
+
+            if ($modifiedAt !== null && ($latest === null || $modifiedAt->greaterThan($latest))) {
+                $latest = $modifiedAt;
+            }
+        }
+
+        return $latest;
     }
 
     /**
      * @param  iterable<Url>  $urls
      * @return iterable<RenderedUrl>
      */
-    private function renderUrls(SitemapEntry $entry, string $itemKey, iterable $urls): iterable
+    private function renderUrls(SitemapEntry $entry, string $itemKey, iterable $urls, ?CarbonInterface $deployedAt): iterable
     {
         $rendered = [];
 
         foreach ($urls as $tag) {
+            if ($deployedAt !== null && ($tag->lastModificationDate === null || $deployedAt->greaterThan($tag->lastModificationDate))) {
+                $tag = (clone $tag)->setLastModificationDate($deployedAt);
+            }
+
             $urlHash = hash('xxh128', $tag->url);
 
             if (isset($rendered[$urlHash])) {

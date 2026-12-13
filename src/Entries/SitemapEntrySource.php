@@ -7,28 +7,16 @@ namespace SkyRaptor\LaravelSitemap\Entries;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use SkyRaptor\LaravelSitemap\Concerns\TracksSitemapEntryChanges;
-use SkyRaptor\LaravelSitemap\Contracts\TrackedSitemapEntry;
+use SkyRaptor\LaravelSitemap\Contracts\HasChangeStrategies;
 use Spatie\Sitemap\Tags\Url;
 
-abstract class SitemapEntrySource implements TrackedSitemapEntry
+abstract class SitemapEntrySource implements HasChangeStrategies
 {
     use TracksSitemapEntryChanges;
 
     public ?float $priority = null;
 
     public ?string $changeFrequency = Url::CHANGE_FREQUENCY_MONTHLY;
-
-    /** @param list<int|string> $ids */
-    public function usesAnyMedia(array $ids): bool
-    {
-        foreach ($ids as $id) {
-            if ($this->usesMedia($id)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
 
     protected function createUrl(
         string $location,

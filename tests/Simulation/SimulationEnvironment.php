@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace SkyRaptor\LaravelSitemap\Tests\Simulation;
 
-use Illuminate\Cache\Events\WritingKey;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Events\TransactionCommitted;
 use PDO;
 use RuntimeException;
@@ -79,7 +79,9 @@ final class SimulationEnvironment
             'laravel-sitemap.cache_store' => 'simulation',
             'laravel-sitemap.debounce' => 1,
             'laravel-sitemap.max_tags_per_sitemap' => 100,
-            'laravel-sitemap.local_copy.path' => $localCopy,
+            'laravel-sitemap.local_copy_path' => $localCopy,
+            'filesystems.disks.simulation' => ['driver' => 'local', 'root' => $runDirectory.DIRECTORY_SEPARATOR.'files'],
+            'laravel-sitemap.disk' => 'simulation',
             'laravel-sitemap.entries' => [SitemapTestEntry::class, SimulatedPostsEntry::class],
         ]);
 
@@ -87,14 +89,14 @@ final class SimulationEnvironment
             static fn () => self::duringBuild($runDirectory),
         ));
 
-        $app['events']->listen(WritingKey::class, static function (WritingKey $event): void {
-            if (self::$buildStage === 'rendered' && str_starts_with($event->key, 'sitemap:publication:')) {
-                self::$buildStage = 'staged';
+        $app['events']->listen(QueryExecuted::class, static function (QueryExecuted $query): void {
+            if (self::$buildStage === 'rendered' && str_starts_with(strtolower(ltrim($query->sql)), 'insert') && str_contains($query->sql, 'sitemap_snapshots')) {
+                self::$buildStage = 'committing';
             }
         });
-        // The build's next commit is the one that commits its revision.
+        // Freeze after the revision commits but before the cache pointer names it.
         $app['events']->listen(TransactionCommitted::class, static function (TransactionCommitted $event) use ($runDirectory): void {
-            if (self::$buildStage === 'staged' && $event->connection->transactionLevel() === 0) {
+            if (self::$buildStage === 'committing' && $event->connection->transactionLevel() === 0) {
                 self::$buildStage = null;
                 self::beforePublishing($runDirectory);
             }
