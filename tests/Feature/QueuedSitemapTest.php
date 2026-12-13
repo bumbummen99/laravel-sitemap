@@ -50,6 +50,7 @@ use SkyRaptor\LaravelSitemap\Tests\Fixtures\CallbackSitemapEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapPostsEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
+use SkyRaptor\LaravelSitemap\Tests\TestCase;
 use Spatie\Sitemap\Tags\Url;
 
 beforeEach(function (): void {
@@ -1172,7 +1173,7 @@ it('does not make concurrent transactions that change the same page wait for eac
     Queue::fake([GenerateSitemap::class]);
     config(['database.connections.sitemap_concurrent' => config('database.connections.testing')]);
     $concurrent = DB::connection('sitemap_concurrent');
-    $concurrent->statement('SET SESSION innodb_lock_wait_timeout = 1');
+    $concurrent->statement(TestCase::serverDatabase() === 'pgsql' ? "SET lock_timeout = '1s'" : 'SET SESSION innodb_lock_wait_timeout = 1');
 
     try {
         DB::transaction(function () use ($concurrent): void {
@@ -1187,7 +1188,7 @@ it('does not make concurrent transactions that change the same page wait for eac
     }
 
     expect(PageModification::versionFor('blog'))->toBe(2);
-})->skip(getenv('SITEMAP_TEST_MYSQL') !== '1', 'Row lock waits need MySQL.');
+})->skip(TestCase::serverDatabase() === null, 'Row lock waits need a database server.');
 
 it('does not let a build with an expired lock overwrite a newer publication', function (): void {
     Queue::fake([GenerateSitemap::class]);

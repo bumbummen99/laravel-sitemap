@@ -1,13 +1,13 @@
 {
     "$schema": "https://getcomposer.org/schema.json",
     "name": "skyraptor/laravel-sitemap",
-    "description": "Opinionated wrapper for Spatie Laravel Sitemap.",
+    "description": "Incremental sitemap generation with durable change tracking, on a queue worker or on request, built on Spatie Laravel Sitemap.",
     "keywords": [
         "laravel",
         "skyraptor",
         "laravel-sitemap"
     ],
-    "homepage": "https://github.com/skyraptor/laravel-sitemap",
+    "homepage": "https://github.com/bumbummen99/laravel-sitemap",
     "license": "AGPL-3.0-only",
     "authors": [
         {
@@ -83,8 +83,13 @@
         ],
         "test:mysql": [
             "Composer\\Config::disableProcessTimeout",
-            "@putenv SITEMAP_TEST_MYSQL=1",
+            "@putenv SITEMAP_TEST_DATABASE=mysql",
             "@putenv SITEMAP_TEST_REDIS=1",
+            "vendor/bin/pest"
+        ],
+        "test:pgsql": [
+            "Composer\\Config::disableProcessTimeout",
+            "@putenv SITEMAP_TEST_DATABASE=pgsql",
             "vendor/bin/pest"
         ],
         "test": [

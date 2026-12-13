@@ -119,11 +119,9 @@ it('stays consistent, fresh and free of leftovers through a busy afternoon on a 
     $this->travelTo(Carbon::parse('2026-03-10 13:00:00 UTC'));
 
     $now = now();
+    // Auto-incremented, so the fresh table numbers the posts 1 to N on every database.
     foreach (array_chunk(range(1, 250 * $scale), 500) as $ids) {
-        DB::table('sitemap_test_models')->insert(array_map(
-            static fn (int $id): array => ['id' => $id, 'published' => true, 'created_at' => $now, 'updated_at' => $now],
-            $ids,
-        ));
+        DB::table('sitemap_test_models')->insert(array_fill(0, count($ids), ['published' => true, 'created_at' => $now, 'updated_at' => $now]));
     }
 
     $servers = [];

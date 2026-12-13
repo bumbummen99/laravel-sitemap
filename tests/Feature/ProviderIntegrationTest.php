@@ -235,11 +235,11 @@ class ProviderIntegrationTest extends TestCase
         $model = SitemapTestModel::withoutEvents(fn () => SitemapTestModel::query()->create(['published' => false]));
         Queue::fake([GenerateSitemap::class]);
 
-        $model->increment('published');
+        $model->increment('views');
         Queue::assertNotPushed(GenerateSitemap::class);
 
         DB::transaction(function () use ($model): void {
-            $model->decrement('published');
+            $model->decrement('views');
             Queue::assertNotPushed(GenerateSitemap::class);
         });
 

@@ -130,8 +130,8 @@ to limit PHPStan to one worker, avoiding concurrent writes to Testbench's shared
 service manifest. Linux analysis remains parallel. This is a temporary workaround
 that can be removed once the upstream Larastan fix is released (see the note in
 `phpstan.windows.neon.dist`).
-The type-coverage threshold remains 100%. A separate job with MySQL 8 and Redis runs the full
-test suite serially against Laravel 13.
+The type-coverage threshold remains 100%. Separate jobs run the full test suite serially
+against Laravel 13 with MySQL 8.4 and Redis, and with PostgreSQL 17.
 
 Test rendering rules directly with entry objects, without running the
 queue or loading sitemap tables. For lifecycle tests, assert publication through
@@ -153,7 +153,14 @@ devcontainer or set the `DB_*` and `REDIS_HOST` variables yourself:
 composer test:mysql
 ```
 
-It runs serially and drops every table in the configured database, so point it
+To run it against PostgreSQL, as the PostgreSQL job does, set the `DB_*` variables to a
+PostgreSQL server and use:
+
+```bash
+composer test:pgsql
+```
+
+Both run serially and drop every table in the configured database, so point them
 only at a throwaway database.
 
 ### Simulations
