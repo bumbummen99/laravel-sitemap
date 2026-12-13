@@ -31,24 +31,6 @@ MySQL 8.4 and Redis 7 next to the workspace, like the CI MySQL job, and set the
 `DB_*` and `REDIS_*` variables that point to them. `docker-compose.base.yml` defines
 the services; each version's `docker-compose.yml` only sets `PHP_VERSION`.
 
-### Optional Filament Media Library tests
-
-The Filament Media Library integration needs the commercial
-`ralphjsmit/laravel-filament-media-library` package, so it is not part of the default dev
-dependencies. Its tests are skipped and PHPStan skips `src/Integrations/FilamentMediaLibrary`
-while the package is missing. With a license, add your credentials for `satis.ralphjsmit.com`
-to a git-ignored `auth.json`, then install it temporarily:
-
-```bash
-composer config repositories.ralphjsmit composer https://satis.ralphjsmit.com
-composer config --no-plugins allow-plugins.ralphjsmit/packages false
-composer require --dev "ralphjsmit/laravel-filament-media-library:^4.1" -W
-vendor/bin/pest tests/Feature/FilamentMediaLibraryTest.php --fail-on-skipped
-```
-
-Revert the `composer.json` changes before committing. CI runs these tests in a separate job
-when the `COMPOSER_AUTH` repository secret is set.
-
 ## Lint
 
 Lint your code:

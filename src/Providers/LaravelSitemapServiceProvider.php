@@ -7,14 +7,12 @@ namespace SkyRaptor\LaravelSitemap\Providers;
 use Illuminate\Support\ServiceProvider;
 use LogicException;
 use SkyRaptor\LaravelSitemap\Console\Commands\GenerateSitemapCommand;
-use SkyRaptor\LaravelSitemap\Console\Commands\IndexSitemapMediaCommand;
 use SkyRaptor\LaravelSitemap\Console\Commands\RecoverSitemapCommand;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Services\SitemapArtifactStates;
 use SkyRaptor\LaravelSitemap\Services\SitemapEntries;
 use SkyRaptor\LaravelSitemap\Support\DeferredMediaChanges;
 use SkyRaptor\LaravelSitemap\Support\MediaOwners;
-use SkyRaptor\LaravelSitemap\Support\MediaUsageTracking;
 use SkyRaptor\LaravelSitemap\Support\ModelChangeTracking;
 use SkyRaptor\LaravelSitemap\Support\RevisionedSettingsCacheFactory;
 use SkyRaptor\LaravelSitemap\Support\SpatieMediaTracking;
@@ -74,7 +72,6 @@ class LaravelSitemapServiceProvider extends ServiceProvider
 
         if (MediaOwners::fromConfiguration()->owners !== []) {
             $this->app->make(SpatieMediaTracking::class)->register();
-            MediaUsageTracking::register();
         }
 
         if (! $this->app->runningInConsole()) {
@@ -102,7 +99,6 @@ class LaravelSitemapServiceProvider extends ServiceProvider
 
         $this->commands([
             GenerateSitemapCommand::class,
-            IndexSitemapMediaCommand::class,
             RecoverSitemapCommand::class,
         ]);
     }

@@ -344,44 +344,13 @@ An empty list records nothing. To explicitly rebuild every entry, use `SitemapCh
 
 Media tracking is optional and requires `spatie/laravel-medialibrary` (`composer require spatie/laravel-medialibrary`). Set `media_owner` to the Eloquent class that owns the media files, e.g. `Post::class`, or to a list such as `[Post::class, Project::class]`. A media change then counts as an `updated` change of its owner: entries that track the owner model (`EloquentModelChanges` with the `updated` event) re-render only that owner's URLs, without querying or scanning other entries, so an `EloquentSitemapEntry` listing posts can include image tags at constant cost. Moving media to another model refreshes both owners. For pages that show another model's media, such as a gallery, add `new MediaChanges(Owner::class)` to the entry, which needs a modification page. It re-renders the whole entry when media of any owner of that class changes, also when the owner itself is edited or deleted; pass `usesAny: fn (array $ownerKeys): bool` to check whether the page shows any of the changed owners. Only entries with a `MediaChanges` strategy for the owner are checked. The package listens to Spatie's media model, file and conversion events and owner edits and deletions, and collects committed owner keys once per request, Artisan command or queue attempt using Laravel's deferred callbacks. Dependency declarations are indexed in memory per PHP process, and model events resolve only entries that track the changed model. For other media sources, call `LaravelSitemap::ownerMediaChanged(Post::class, $postKeys)`, which also re-renders records using that media, or with a single owner `LaravelSitemap::mediaChanged($ownerKey)`. File events are best-effort: recovery cannot detect changes that were never recorded.
 
-When records show files owned by a shared library model, such as a post whose thumbnail and embedded images are library items, set `media_owner` to the library model and implement `SkyRaptor\LaravelSitemap\Contracts\UsesSitemapMedia` on the record model. `sitemapMediaUsage()` returns the owner keys the record shows per owner class (`null` keys are ignored). The package synchronously keeps a `sitemap_media_usages` index in sync when such a record is created, changed, restored or deleted, so a changed, replaced, renamed or deleted library item re-renders only the records that show it, with one indexed lookup per batch of changed items. Index writes participate in an active database transaction, but plain Eloquent saves are not transactional by default; wrap writes in `DB::transaction()` when the record and index must be atomic. `TracksSitemapChanges` also wraps model `save()` and `delete()` operations in transactions. After adopting the contract on existing data, or after writing records without Eloquent events, index them once:
-
-```bash
-php artisan sitemap:index-media            # models tracked by the configured entries
-php artisan sitemap:index-media "App\Models\Post"
-```
-
-The index sees only what `sitemapMediaUsage()` reads from the record's own attributes. Changes made only through a pivot table (`attach`, `detach`, `sync`) fire no model events, and touching the record does not reliably refresh a relation-based usage list. After changing a pivot association, call `LaravelSitemap::mediaUsageChanged($record)` to refresh the index and record the affected sitemap model change. Wrap both operations in a `DB::transaction()` when they must be atomic. `ownerMediaChanged()` is for changes to media owned by another model; it does not refresh the record's usage list.
+When records show files owned by a shared library model, such as a post whose thumbnail and embedded images are library items, set `media_owner` to the library model and register a `SkyRaptor\LaravelSitemap\Contracts\MediaUsageIndex`. Its `recordsShowing(string $owner, array $keys)` returns the keys of the records showing the changed media per model class, and those records re-render as `updated` changes. Register implementations from a service provider with `$this->app->tag([PostMediaIndex::class], MediaUsageIndex::class);`. Without a registered index, a media change runs no lookup. The Filament Media Library companion package below provides one.
 
 On cold start, model timestamps cannot reconstruct earlier deletions or unpublishing. For manual database integrations, ensure the underlying data and sitemap records use the same default database connection.
 
 ### Filament Media Library
 
-With [Filament Media Library](https://filamentphp.com/plugins/ralphjsmit-media-library-manager)'s default `MediaLibraryItemDriver`, every file is a `MediaLibraryItem` that owns its Spatie media. Set it as the media owner and declare where a record shows items: a `MediaPicker` with a `BelongsTo` relationship stores the item key in a column, and `RichContentMedia::itemKeys()` reads the items embedded in `RichEditor` content (HTML or JSON) with the library's file plugin:
-
-```php
-// config/laravel-sitemap.php
-'media_owner' => \RalphJSmit\Filament\MediaLibrary\Models\MediaLibraryItem::class,
-```
-
-```php
-use RalphJSmit\Filament\MediaLibrary\Models\MediaLibraryItem;
-use SkyRaptor\LaravelSitemap\Contracts\UsesSitemapMedia;
-use SkyRaptor\LaravelSitemap\Integrations\FilamentMediaLibrary\RichContentMedia;
-
-class Post extends Model implements UsesSitemapMedia
-{
-    public function sitemapMediaUsage(): array
-    {
-        return [MediaLibraryItem::class => [
-            $this->thumbnail_id,
-            ...RichContentMedia::itemKeys($this->content),
-        ]];
-    }
-}
-```
-
-Uploads, replacements, image edits, renames and deletions in the library then re-render the posts showing the item. Use your own model class if you extend `MediaLibraryItem`. Galleries picked with a `BelongsToMany` relationship are stored in a pivot table; see the pivot note above. With the library's Spatie driver, files are Spatie media of the edited record and are tracked as owner media, except file replacement: it saves the media quietly, so it is only detected when the file has conversions.
+With [Filament Media Library](https://filamentphp.com/plugins/ralphjsmit-media-library-manager)'s default `MediaLibraryItemDriver`, every file is a `MediaLibraryItem` owned by the library rather than the record. Install the companion package [skyraptor/laravel-sitemap-filament-media-library](https://github.com/bumbummen99/laravel-sitemap-filament-media-library) and set `MediaLibraryItem::class` as the media owner. It indexes which records show which library items, read from their `MediaPicker` columns and `RichEditor` content, so a changed item re-renders only those records.
 
 ## Changelog
 

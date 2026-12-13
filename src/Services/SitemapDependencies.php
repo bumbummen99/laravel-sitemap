@@ -8,8 +8,8 @@ use Illuminate\Database\Eloquent\Model;
 use SkyRaptor\LaravelSitemap\ChangeStrategies\MediaChanges;
 use SkyRaptor\LaravelSitemap\ChangeStrategies\SettingsChanges;
 use SkyRaptor\LaravelSitemap\Contracts\EventDrivenStrategy;
+use SkyRaptor\LaravelSitemap\Contracts\MediaUsageIndex;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
-use SkyRaptor\LaravelSitemap\Contracts\UsesSitemapMedia;
 
 /**
  * @internal Routes model, settings and media changes to the pages of the entries depending on them.
@@ -133,8 +133,10 @@ class SitemapDependencies
             return;
         }
 
-        foreach (app(SitemapMediaUsages::class)->modelsUsing($owner, $keys) as $model => $modelKeys) {
-            $this->recordModelChanges($model, $modelKeys, event: 'updated');
+        foreach (app()->tagged(MediaUsageIndex::class) as $index) {
+            foreach ($index->recordsShowing($owner, $keys) as $model => $modelKeys) {
+                $this->recordModelChanges($model, $modelKeys, event: 'updated');
+            }
         }
 
         SitemapChanges::record($this->pagesUsingMedia($owner, $keys));
@@ -160,13 +162,10 @@ class SitemapDependencies
         return $this->pages($classes);
     }
 
-    /** @return list<class-string<Model&UsesSitemapMedia>> Tracked models whose URLs show media. */
-    public function modelsUsingMedia(): array
+    /** @return list<class-string<Model>> Models tracked by the configured entries. */
+    public function trackedModels(): array
     {
-        return array_values(array_filter(
-            $this->index()->trackedModels(),
-            static fn (string $model): bool => is_subclass_of($model, UsesSitemapMedia::class),
-        ));
+        return $this->index()->trackedModels();
     }
 
     /**

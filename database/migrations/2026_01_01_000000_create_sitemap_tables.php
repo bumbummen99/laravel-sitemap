@@ -173,22 +173,10 @@ return new class extends Migration
             $table->string('fingerprint', 64);
             $table->timestamp('last_modified_at');
         });
-
-        // Which records show which media owner's files, e.g. posts embedding library items.
-        Schema::create('sitemap_media_usages', function (Blueprint $table): void {
-            $table->id();
-            $table->string('model', 191);
-            $table->string('model_key', 191);
-            $table->string('media', 191);
-            $table->string('media_key', 191);
-            $table->unique(['model', 'model_key', 'media', 'media_key']);
-            $table->index(['media', 'media_key']);
-        });
     }
 
     public function down(): void
     {
-        Schema::dropIfExists('sitemap_media_usages');
         Schema::dropIfExists('sitemap_artifact_states');
         Schema::dropIfExists('sitemap_deployment');
         Schema::dropIfExists('sitemap_entry_fingerprints');

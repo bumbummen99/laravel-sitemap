@@ -162,53 +162,6 @@ jobs:
       - name: Test Suite
         run: vendor/bin/pest
 
-  # Filament Media Library Pro is a commercial package, so this job only runs when the
-  # COMPOSER_AUTH secret holds credentials for satis.ralphjsmit.com (not on forks).
-  filament-media-library:
-    name: Filament Media Library - Latest Stable
-    needs: checks
-    runs-on: ubuntu-latest
-
-    env:
-      COMPOSER_AUTH: ${{ secrets.COMPOSER_AUTH }}
-
-    steps:
-      - name: Skip without credentials
-        if: env.COMPOSER_AUTH == ''
-        run: echo "::notice::COMPOSER_AUTH is not set; skipping the Filament Media Library integration tests."
-
-      - name: Checkout code
-        if: env.COMPOSER_AUTH != ''
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup PHP
-        if: env.COMPOSER_AUTH != ''
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
-        with:
-          php-version: '8.5'
-          extensions: dom, curl, libxml, mbstring, zip, exif, fileinfo, sqlite, pdo_sqlite, bcmath, intl
-          ini-values: error_reporting=E_ALL
-          tools: composer:v2
-          coverage: none
-
-      - name: Install dependencies
-        if: env.COMPOSER_AUTH != ''
-        run: |
-          composer config repositories.ralphjsmit composer https://satis.ralphjsmit.com
-          composer config --no-plugins allow-plugins.ralphjsmit/packages false
-          composer require "laravel/framework:13.*" "orchestra/testbench:11.*" --no-interaction --no-update
-          composer require --dev "pestphp/pest:^5.0" "pestphp/pest-plugin-type-coverage:^5.0.1" "ralphjsmit/laravel-filament-media-library:^4.1" --no-interaction --no-update
-          composer update --prefer-stable --prefer-dist --no-interaction --no-progress --no-scripts
-          composer run prepare
-
-      - name: PHPStan
-        if: env.COMPOSER_AUTH != ''
-        run: composer analyse
-
-      - name: Test Suite
-        if: env.COMPOSER_AUTH != ''
-        run: vendor/bin/pest tests/Feature/FilamentMediaLibraryTest.php tests/Feature/MediaIntegrationTest.php --fail-on-skipped
-
   tests:
     needs: checks
     runs-on: ${{ matrix.os }}

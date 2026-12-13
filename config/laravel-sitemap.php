@@ -57,8 +57,9 @@ return [
     'settings_integration' => false,
 
     // Optional, requires spatie/laravel-medialibrary: the model owning the media, e.g. Post::class,
-    // a library model such as Filament Media Library's MediaLibraryItem::class, or a list of owners.
-    // A media change re-renders that owner's URLs, records showing it (UsesSitemapMedia) and entries
+    // a library model such as Filament Media Library's MediaLibraryItem::class (see the companion package
+    // skyraptor/laravel-sitemap-filament-media-library), or a list of owners.
+    // A media change re-renders that owner's URLs, records showing it (MediaUsageIndex) and entries
     // with a MediaChanges strategy for the owner.
     'media_owner' => null,
 ];

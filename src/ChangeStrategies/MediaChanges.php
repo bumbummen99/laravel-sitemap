@@ -11,7 +11,7 @@ use SkyRaptor\LaravelSitemap\Contracts\ChangeStrategy;
 
 /**
  * Re-renders the whole entry when media of the owner model changes, e.g. a gallery page showing
- * library items. Records showing media declare it with UsesSitemapMedia instead.
+ * library items. Records showing media are found by MediaUsageIndex implementations instead.
  */
 final readonly class MediaChanges implements ChangeStrategy
 {

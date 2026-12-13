@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Services;
 
 use Illuminate\Database\Eloquent\Model;
-use LogicException;
-use SkyRaptor\LaravelSitemap\Contracts\UsesSitemapMedia;
 use SkyRaptor\LaravelSitemap\Support\MediaOwners;
 
 /** Records changes Eloquent events cannot observe, such as bulk writes and media changes. */
@@ -32,8 +30,8 @@ class LaravelSitemap
     }
 
     /**
-     * Media of the given owner models changed. Entries tracking the owner, records using its media
-     * (UsesSitemapMedia) and entries with a matching MediaChanges strategy are refreshed.
+     * Media of the given owner models changed. Entries tracking the owner, records showing its media
+     * (found by MediaUsageIndex implementations) and entries with a matching MediaChanges strategy are refreshed.
      *
      * @param  class-string<Model>  $owner
      * @param  list<int|string>  $keys
@@ -43,16 +41,9 @@ class LaravelSitemap
         $this->dependencies->recordMediaChanges($owner, $keys);
     }
 
-    /** Refresh media usage and sitemap changes after a record's media associations change outside model events. */
-    public function mediaUsageChanged(Model&UsesSitemapMedia $model): void
+    /** @return list<class-string<Model>> Models tracked by the configured entries. */
+    public function trackedModels(): array
     {
-        $key = $model->getKey();
-
-        if (! is_int($key) && (! is_string($key) || $key === '' || strlen($key) > SitemapChanges::MAX_KEY_LENGTH)) {
-            throw new LogicException('A persisted record with a supported key is required to refresh sitemap media usage.');
-        }
-
-        app(SitemapMediaUsages::class)->sync([$model]);
-        $this->dependencies->recordModelChanges($model::class, [$key], $model->getConnectionName(), 'updated');
+        return $this->dependencies->trackedModels();
     }
 }

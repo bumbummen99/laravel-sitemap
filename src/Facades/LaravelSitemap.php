@@ -8,9 +8,9 @@ use Illuminate\Support\Facades\Facade;
 
 /**
  * @method static void mediaChanged(int|string $key)
- * @method static void mediaUsageChanged(\Illuminate\Database\Eloquent\Model&\SkyRaptor\LaravelSitemap\Contracts\UsesSitemapMedia $model)
  * @method static void ownerMediaChanged(class-string<\Illuminate\Database\Eloquent\Model> $owner, list<int|string> $keys)
  * @method static void modelsChanged(class-string<\Illuminate\Database\Eloquent\Model> $model, iterable<int|string>|null $keys = null, ?string $connection = null)
+ * @method static list<class-string<\Illuminate\Database\Eloquent\Model>> trackedModels()
  *
  * @see \SkyRaptor\LaravelSitemap\Services\LaravelSitemap
  */
