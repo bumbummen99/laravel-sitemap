@@ -14,10 +14,10 @@ Incremental sitemap generation with durable change tracking, on a queue worker o
 
 ## Installation
 
-Install via Composer. PHP's zlib extension is optional; when installed, it reduces stored sitemap entry data:
+Install the `0.1.0-beta.1` release via Composer. PHP's zlib extension is optional; when installed, it reduces stored sitemap entry data:
 
 ```bash
-composer require skyraptor/laravel-sitemap
+composer require skyraptor/laravel-sitemap:0.1.0-beta.1
 ```
 
 You may publish all of the package's resources at once:
@@ -355,7 +355,7 @@ With [Filament Media Library](https://filamentphp.com/plugins/ralphjsmit-media-l
 After configuring Filament Media Library Pro's Composer repository and credentials as described in the companion's installation guide, install its beta:
 
 ```bash
-composer require "skyraptor/laravel-sitemap:dev-feat/sitemap-change-strategies" "skyraptor/laravel-sitemap-filament-media-library:0.1.0-beta.1"
+composer require "skyraptor/laravel-sitemap:0.1.0-beta.1" "skyraptor/laravel-sitemap-filament-media-library:0.1.0-beta.1"
 ```
 
 ## Changelog
