@@ -48,11 +48,16 @@ $multi = curl_multi_init();
 $inFlight = [];
 $startedAt = microtime(true);
 
-$send = static function (string $url, bool $child) use ($multi, &$inFlight): void {
+$send = static function (string $url, bool $child) use ($multi, &$inFlight, &$served): void {
     $handle = curl_init($url);
     curl_setopt_array($handle, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 30]);
     curl_multi_add_handle($multi, $handle);
-    $inFlight[spl_object_id($handle)] = ['handle' => $handle, 'url' => $url, 'child' => $child];
+    $inFlight[spl_object_id($handle)] = [
+        'handle' => $handle,
+        'url' => $url,
+        'child' => $child,
+        'beforeFirstServe' => ! $served,
+    ];
 };
 
 while (! is_file($stopFile) || $inFlight !== []) {
@@ -76,7 +81,7 @@ while (! is_file($stopFile) || $inFlight !== []) {
         curl_multi_remove_handle($multi, $handle);
         $summary['requests']++;
 
-        if (! $request['child'] && $status === 503 && ! $served) {
+        if (! $request['child'] && $status === 503 && $request['beforeFirstServe']) {
             $summary['unavailable']++;
 
             continue;
