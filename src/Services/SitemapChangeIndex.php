@@ -24,7 +24,7 @@ final class SitemapChangeIndex
     private array $entriesByDependency = [];
 
     /** @var array<class-string<Model>, list<non-empty-string>> */
-    private array $entriesByMediaOwner;
+    private array $entriesByRelatedOwner;
 
     /** @var array<class-string<Model>, list<non-empty-string>> */
     private array $modelMatches = [];
@@ -33,18 +33,18 @@ final class SitemapChangeIndex
     private array $dependencyMatches = [];
 
     /** @var array<class-string<Model>, list<non-empty-string>> */
-    private array $mediaOwnerMatches = [];
+    private array $relatedOwnerMatches = [];
 
     /**
      * @param  array<class-string<Model>, list<non-empty-string>>  $entriesByModel
      * @param  array<class-string, list<non-empty-string>>  $entriesByDependency
-     * @param  array<class-string<Model>, list<non-empty-string>>  $entriesByMediaOwner
+     * @param  array<class-string<Model>, list<non-empty-string>>  $entriesByRelatedOwner
      */
-    public function __construct(array $entriesByModel, array $entriesByDependency, array $entriesByMediaOwner)
+    public function __construct(array $entriesByModel, array $entriesByDependency, array $entriesByRelatedOwner)
     {
         $this->entriesByModel = $entriesByModel;
         $this->entriesByDependency = $entriesByDependency;
-        $this->entriesByMediaOwner = $entriesByMediaOwner;
+        $this->entriesByRelatedOwner = $entriesByRelatedOwner;
     }
 
     /** @param Closure(): self $build */
@@ -86,9 +86,9 @@ final class SitemapChangeIndex
      * @param  class-string<Model>  $owner
      * @return list<non-empty-string>
      */
-    public function entriesForMediaOwner(string $owner): array
+    public function entriesForRelatedOwner(string $owner): array
     {
-        return $this->mediaOwnerMatches[$owner] ??= $this->matchingEntries($owner, $this->entriesByMediaOwner);
+        return $this->relatedOwnerMatches[$owner] ??= $this->matchingEntries($owner, $this->entriesByRelatedOwner);
     }
 
     /**

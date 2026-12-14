@@ -174,7 +174,7 @@ use Carbon\CarbonImmutable;
 use SkyRaptor\LaravelSitemap\ChangeStrategies\EloquentModelChanges;
 use SkyRaptor\LaravelSitemap\ChangeStrategies\FileContentHash;
 use SkyRaptor\LaravelSitemap\ChangeStrategies\FileModificationTime;
-use SkyRaptor\LaravelSitemap\ChangeStrategies\MediaChanges;
+use SkyRaptor\LaravelSitemapSpatieMedialibrary\ChangeStrategies\MediaChanges;
 use SkyRaptor\LaravelSitemap\ChangeStrategies\StaticTimestamp;
 use SkyRaptor\LaravelSitemapSpatieSettings\ChangeStrategies\SettingsChanges;
 
@@ -201,7 +201,7 @@ Choose a strategy by where a change comes from, so detection costs something onl
 
 Each file is read at most once per deployment however many entries depend on it, and all stored file states are loaded with one query. `FileContentHash` stores each file's hash in `sitemap_artifact_states`; its `lastmod` is the time a file's content was first observed and each time it later changes. Files are identified by their path within the application, so deploying unchanged files to a new release directory keeps their dates.
 
-`EloquentModelChanges` reacts to the listed model events immediately. By default, it invalidates only URLs for the changed model keys (including an old key when a primary key changes); set `wholeEntry: true` when the event affects every URL in the entry. Pass `when: fn (Model $model, string $event): bool` to ignore some model events; changes recorded with `LaravelSitemap::modelsChanged()` always apply. Set `mediaUpdates: false` when the entry does not show the media of those models, such as a blog index listing posts whose body images do not appear on it: media changes of the models, of media they own or show, then skip the entry, while their saves still apply. Model, dependency (such as settings) and media strategies require an entry `modificationPage()`. Each entry may list a strategy with the same key only once.
+`EloquentModelChanges` reacts to the listed model events immediately. By default, it invalidates only URLs for the changed model keys (including an old key when a primary key changes); set `wholeEntry: true` when the event affects every URL in the entry. Pass `when: fn (Model $model, string $event): bool` to ignore some model events; changes recorded with `LaravelSitemap::modelsChanged()` always apply. Set `relatedUpdates: false` when the entry does not show the media of those models, such as a blog index listing posts whose body images do not appear on it: media changes of the models, of media they own or show, then skip the entry, while their saves still apply. Model, dependency (such as settings) and media strategies require an entry `modificationPage()`. Each entry may list a strategy with the same key only once.
 
 Deployment strategy dates apply to every URL of the entry when rendering: a URL without `lastmod`, or with an older one, gets the latest known deployment date. Custom `DeploymentStrategy` implementations must return stable fingerprints and identifiers, use inexpensive checks, and keep their dependency state unchanged while a build is running. Use `EventDrivenStrategy` to define other Eloquent event scopes; its `affectedKeys()` returns the model keys or `null` to invalidate the whole entry.
 
@@ -326,6 +326,7 @@ An integration tracks other kinds of dependencies through core's generic extensi
 - Its change strategy implements `SkyRaptor\LaravelSitemap\Contracts\DependencyChangeStrategy`, whose `dependencies()` lists the classes the entry depends on. Subclasses match too.
 - It reports a change with `SitemapChanges::recordDependencyChange($class, $connection)`, inside the transaction of the write. `SitemapChanges::dependencyRevision($class)` identifies the current revision of the depending pages, e.g. to validate cached copies.
 - To add strategies to every entry with a modification page, it tags an implementation of `SkyRaptor\LaravelSitemap\Contracts\SharedChangeStrategies` with that interface name in its service provider. `strategies()` receives the entry's own strategies, which take precedence; `fingerprint()` must change whenever its shared configuration does.
+- For keyed changes to related data, call `LaravelSitemap::relatedChanged($ownerClass, $keys)`. Entries tracking the owner treat this as an update unless they set `relatedUpdates: false`. Implement and tag `SkyRaptor\LaravelSitemap\Contracts\RelatedModelUsageIndex` to find other model records depending on that data. An integration strategy implementing `SkyRaptor\LaravelSitemap\Contracts\RelatedChangeStrategy` can instead refresh whole entries with its `owner()` and `usesAny($keys)` declarations.
 
 ### Other changes
 
@@ -358,21 +359,24 @@ Entries based on `EloquentSitemapEntry` re-render the listed keys of their own m
 
 An empty list records nothing. To explicitly rebuild every entry, use `SitemapChanges::requestFullRebuild()` or run `php artisan sitemap:generate`. To rebuild specific entries without changing page dates, use `SitemapChanges::requestEntryRebuild([BlogPosts::class])` or `sitemap:generate --entry`.
 
-Media tracking is optional and requires `spatie/laravel-medialibrary` (`composer require spatie/laravel-medialibrary`). Set `media_owner` to the Eloquent class that owns the media files, e.g. `Post::class`, or to a list such as `[Post::class, Project::class]`. A media change then counts as an `updated` change of its owner: entries that track the owner model (`EloquentModelChanges` with the `updated` event) re-render only that owner's URLs, without querying or scanning other entries, so an `EloquentSitemapEntry` listing posts can include image tags at constant cost. Moving media to another model refreshes both owners. For pages that show another model's media, such as a gallery, add `new MediaChanges(Owner::class)` to the entry, which needs a modification page. It re-renders the whole entry when media of any owner of that class changes, also when the owner itself is edited or deleted; pass `usesAny: fn (array $ownerKeys): bool` to check whether the page shows any of the changed owners. Only entries with a `MediaChanges` strategy for the owner are checked. The package listens to Spatie's media model, file and conversion events and owner edits and deletions, and collects committed owner keys once per request, Artisan command or queue attempt using Laravel's deferred callbacks. Dependency declarations are indexed in memory per PHP process, and model events resolve only entries that track the changed model. For other media sources, call `LaravelSitemap::ownerMediaChanged(Post::class, $postKeys)`, which also re-renders records using that media, or with a single owner `LaravelSitemap::mediaChanged($ownerKey)`. File events are best-effort: recovery cannot detect changes that were never recorded.
-
-When records show files owned by a shared library model, such as a post whose thumbnail and embedded images are library items, set `media_owner` to the library model and register a `SkyRaptor\LaravelSitemap\Contracts\MediaUsageIndex`. Its `recordsShowing(string $owner, array $keys)` returns the keys of the records showing the changed media per model class, and those records re-render as `updated` changes, except in entries tracking them with `mediaUpdates: false`; such an entry can add a `MediaChanges` strategy for the media it does show, e.g. `new MediaChanges(MediaLibraryItem::class, usesAny: fn (array $keys): bool => Post::query()->whereIn('thumbnail_id', $keys)->exists())`. Register implementations from a service provider with `$this->app->tag([PostMediaIndex::class], MediaUsageIndex::class);`. Without a registered index, a media change runs no lookup. The Filament Media Library companion package below provides one.
-
 On cold start, model timestamps cannot reconstruct earlier deletions or unpublishing. For manual database integrations, ensure the underlying data and sitemap records use the same default database connection.
+
+### Spatie Media Library
+
+Media tracking lives in [skyraptor/laravel-sitemap-spatie-medialibrary](https://github.com/bumbummen99/laravel-sitemap-spatie-medialibrary). Install the companion, then set `media_owner` in its `laravel-sitemap-spatie-medialibrary` config to an owner model or list of models:
+
+```bash
+composer require skyraptor/laravel-sitemap-spatie-medialibrary
+php artisan vendor:publish --tag=laravel-sitemap-spatie-medialibrary-config
+```
+
+The companion tracks uploads, deletions, moves, conversions and owner edits. Its `SkyRaptor\LaravelSitemapSpatieMedialibrary\ChangeStrategies\MediaChanges` strategy supports gallery pages; core's `RelatedModelUsageIndex` supports records embedding shared files. See the companion README for usage, transaction guarantees and manual notifications.
+
+When upgrading, move `laravel-sitemap.media_owner` to `laravel-sitemap-spatie-medialibrary.media_owner`, import `MediaChanges` from the companion, and rename `EloquentModelChanges`'s `mediaUpdates:` argument to `relatedUpdates:`. Replace `MediaUsageIndex` imports and container tags with core's `RelatedModelUsageIndex`. Move manual `mediaChanged()` and `ownerMediaChanged()` calls to the companion's `SkyRaptor\LaravelSitemapSpatieMedialibrary\Facades\LaravelSitemapSpatieMedialibrary` facade, or use core's generic `LaravelSitemap::relatedChanged($ownerClass, $keys)`.
 
 ### Filament Media Library
 
-With [Filament Media Library](https://filamentphp.com/plugins/ralphjsmit-media-library-manager)'s default `MediaLibraryItemDriver`, every file is a `MediaLibraryItem` owned by the library rather than the record. Install the [companion package](https://github.com/bumbummen99/laravel-sitemap-filament-media-library) and set `MediaLibraryItem::class` as the media owner. It indexes which records show which library items, read from their `MediaPicker` columns and `RichEditor` content, so a changed item re-renders only those records.
-
-After configuring Filament Media Library Pro's Composer repository and credentials as described in the companion's installation guide, install it:
-
-```bash
-composer require "skyraptor/laravel-sitemap:v0.1.0-beta.2" "skyraptor/laravel-sitemap-filament-media-library:v0.1.0-beta.3"
-```
+The [Filament companion](https://github.com/bumbummen99/laravel-sitemap-filament-media-library) indexes which records show shared library items in `MediaPicker` columns and `RichEditor` content. It must target the extracted Spatie Media Library companion and core's `RelatedModelUsageIndex`; older versions using core's removed media APIs are not compatible with this extraction.
 
 ## Changelog
 

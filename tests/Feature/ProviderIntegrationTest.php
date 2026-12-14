@@ -15,17 +15,17 @@ use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use SkyRaptor\LaravelSitemap\ChangeStrategies\EloquentModelChanges;
-use SkyRaptor\LaravelSitemap\Contracts\MediaUsageIndex;
+use SkyRaptor\LaravelSitemap\Contracts\RelatedModelUsageIndex;
 use SkyRaptor\LaravelSitemap\Entries\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Facades\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
 use SkyRaptor\LaravelSitemap\Services\SitemapChanges;
-use SkyRaptor\LaravelSitemap\Tests\Fixtures\MediaPost;
+use SkyRaptor\LaravelSitemap\Tests\Fixtures\RelatedOwner;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapPostsEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\TrackedFilamentReorderPage;
-use SkyRaptor\LaravelSitemap\Tests\Fixtures\UntrackedMediaOwner;
+use SkyRaptor\LaravelSitemap\Tests\Fixtures\UntrackedRelatedOwner;
 use SkyRaptor\LaravelSitemap\Tests\TestCase;
 
 class ProviderIntegrationTest extends TestCase
@@ -183,10 +183,10 @@ class ProviderIntegrationTest extends TestCase
         $this->assertDatabaseCount('sitemap_changes', 0);
     }
 
-    public function test_a_media_change_refreshes_the_records_a_media_usage_index_finds(): void
+    public function test_a_related_change_refreshes_the_records_a_related_model_usage_index_finds(): void
     {
         Queue::fake([GenerateSitemap::class]);
-        $index = new class implements MediaUsageIndex
+        $index = new class implements RelatedModelUsageIndex
         {
             /** @var list<array{string, list<int|string>}> */
             public array $lookups = [];
@@ -198,16 +198,16 @@ class ProviderIntegrationTest extends TestCase
                 return [SitemapTestModel::class => [7]];
             }
         };
-        $this->app->instance('test.media-usage-index', $index);
-        $this->app->tag(['test.media-usage-index'], MediaUsageIndex::class);
+        $this->app->instance('test.related-usage-index', $index);
+        $this->app->tag(['test.related-usage-index'], RelatedModelUsageIndex::class);
 
-        LaravelSitemap::ownerMediaChanged(MediaPost::class, [3]);
+        LaravelSitemap::relatedChanged(RelatedOwner::class, [3]);
 
-        $this->assertSame([[MediaPost::class, [3]]], $index->lookups);
+        $this->assertSame([[RelatedOwner::class, [3]]], $index->lookups);
         $this->assertDatabaseHas('sitemap_changes', ['page' => 'posts', 'model' => SitemapTestModel::class, 'model_key' => '7']);
     }
 
-    public function test_entries_ignoring_media_updates_are_not_refreshed_by_media_their_records_show(): void
+    public function test_entries_ignoring_related_updates_are_not_refreshed_by_related_data_their_records_show(): void
     {
         Queue::fake([GenerateSitemap::class]);
         $listing = new class extends SitemapEntry
@@ -224,20 +224,20 @@ class ProviderIntegrationTest extends TestCase
 
             public function changeStrategies(): array
             {
-                return [new EloquentModelChanges([SitemapTestModel::class], mediaUpdates: false)];
+                return [new EloquentModelChanges([SitemapTestModel::class], relatedUpdates: false)];
             }
         };
         config(['laravel-sitemap.entries' => [SitemapPostsEntry::class, $listing::class]]);
-        $this->app->instance('test.media-usage-index', new class implements MediaUsageIndex
+        $this->app->instance('test.related-usage-index', new class implements RelatedModelUsageIndex
         {
             public function recordsShowing(string $owner, array $keys): array
             {
                 return [SitemapTestModel::class => [7]];
             }
         });
-        $this->app->tag(['test.media-usage-index'], MediaUsageIndex::class);
+        $this->app->tag(['test.related-usage-index'], RelatedModelUsageIndex::class);
 
-        LaravelSitemap::ownerMediaChanged(MediaPost::class, [3]);
+        LaravelSitemap::relatedChanged(RelatedOwner::class, [3]);
 
         $this->assertDatabaseHas('sitemap_changes', ['page' => 'posts', 'model_key' => '7']);
         $this->assertDatabaseMissing('sitemap_changes', ['page' => 'listing']);
@@ -248,14 +248,14 @@ class ProviderIntegrationTest extends TestCase
         $this->assertDatabaseHas('sitemap_changes', ['page' => 'listing', 'model_key' => (string) $model->getKey()]);
     }
 
-    public function test_an_untracked_media_change_without_media_usage_indexes_runs_no_queries(): void
+    public function test_an_untracked_related_change_without_related_model_usage_indexes_runs_no_queries(): void
     {
         $queries = 0;
         DB::listen(function () use (&$queries): void {
             $queries++;
         });
 
-        LaravelSitemap::ownerMediaChanged(UntrackedMediaOwner::class, [3]);
+        LaravelSitemap::relatedChanged(UntrackedRelatedOwner::class, [3]);
 
         $this->assertSame(0, $queries);
     }

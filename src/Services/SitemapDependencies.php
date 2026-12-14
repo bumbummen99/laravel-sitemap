@@ -6,14 +6,14 @@ namespace SkyRaptor\LaravelSitemap\Services;
 
 use Illuminate\Database\Eloquent\Model;
 use SkyRaptor\LaravelSitemap\ChangeStrategies\EloquentModelChanges;
-use SkyRaptor\LaravelSitemap\ChangeStrategies\MediaChanges;
 use SkyRaptor\LaravelSitemap\Contracts\DependencyChangeStrategy;
 use SkyRaptor\LaravelSitemap\Contracts\EventDrivenStrategy;
-use SkyRaptor\LaravelSitemap\Contracts\MediaUsageIndex;
+use SkyRaptor\LaravelSitemap\Contracts\RelatedChangeStrategy;
+use SkyRaptor\LaravelSitemap\Contracts\RelatedModelUsageIndex;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 
 /**
- * @internal Routes model, dependency and media changes to the pages of the entries depending on them.
+ * @internal Routes model, dependency and related changes to the pages of the entries depending on them.
  */
 class SitemapDependencies
 {
@@ -67,9 +67,9 @@ class SitemapDependencies
      * @param  class-string<Model>  $model
      * @param  iterable<int|string>|null  $keys  Null when the changed keys are unknown.
      * @param  'created'|'updated'|'deleted'|null  $event  Limits routing to strategies listening to this event.
-     * @param  bool  $media  Whether the models changed only through their media, skipping strategies ignoring media updates.
+     * @param  bool  $related  Whether only related data changed, skipping strategies ignoring related updates.
      */
-    public function recordModelChanges(string $model, ?iterable $keys, ?string $connection = null, ?string $event = null, bool $media = false): void
+    public function recordModelChanges(string $model, ?iterable $keys, ?string $connection = null, ?string $event = null, bool $related = false): void
     {
         $pages = [];
         $wholePages = [];
@@ -78,7 +78,7 @@ class SitemapDependencies
             $entry = $this->entries->get($class);
             $page = $entry->modificationPage();
 
-            foreach ($page === null ? [] : $this->strategiesFor($entry, $model, $event, $media) as $strategy) {
+            foreach ($page === null ? [] : $this->strategiesFor($entry, $model, $event, $related) as $strategy) {
                 if ($strategy->affectsWholeEntry()) {
                     $wholePages[$page] = $page;
                 } else {
@@ -107,41 +107,41 @@ class SitemapDependencies
     }
 
     /**
-     * Media of the given owner models changed: entries tracking the owner see an update of those keys,
-     * and the records and pages showing that media are refreshed.
+     * Related data of the given owner models changed: entries tracking the owner see an update of
+     * those keys, and the records and pages depending on that data are refreshed.
      *
      * @param  class-string<Model>  $owner
      * @param  list<int|string>  $keys
      */
-    public function recordMediaChanges(string $owner, array $keys): void
+    public function recordRelatedChanges(string $owner, array $keys): void
     {
         if ($keys === []) {
             return;
         }
 
-        $this->recordModelChanges($owner, $keys, event: 'updated', media: true);
-        $this->recordMediaUserChanges($owner, $keys);
+        $this->recordModelChanges($owner, $keys, event: 'updated', related: true);
+        $this->recordRelatedUserChanges($owner, $keys);
     }
 
     /**
-     * Refreshes the records and pages showing media of the given owner models, without the owners themselves.
+     * Refreshes records and pages depending on related data, without the owners themselves.
      *
      * @param  class-string<Model>  $owner
      * @param  list<int|string>  $keys
      */
-    public function recordMediaUserChanges(string $owner, array $keys): void
+    public function recordRelatedUserChanges(string $owner, array $keys): void
     {
         if ($keys === []) {
             return;
         }
 
-        foreach (app()->tagged(MediaUsageIndex::class) as $index) {
+        foreach (app()->tagged(RelatedModelUsageIndex::class) as $index) {
             foreach ($index->recordsShowing($owner, $keys) as $model => $modelKeys) {
-                $this->recordModelChanges($model, $modelKeys, event: 'updated', media: true);
+                $this->recordModelChanges($model, $modelKeys, event: 'updated', related: true);
             }
         }
 
-        SitemapChanges::record($this->pagesUsingMedia($owner, $keys));
+        SitemapChanges::record($this->pagesUsingRelatedModels($owner, $keys));
     }
 
     /**
@@ -149,12 +149,12 @@ class SitemapDependencies
      * @param  non-empty-list<int|string>  $keys
      * @return list<string>
      */
-    public function pagesUsingMedia(string $owner, array $keys): array
+    public function pagesUsingRelatedModels(string $owner, array $keys): array
     {
         $classes = [];
 
-        foreach ($this->index()->entriesForMediaOwner($owner) as $class) {
-            foreach ($this->entries->strategiesOf($this->entries->get($class), MediaChanges::class) as $strategy) {
+        foreach ($this->index()->entriesForRelatedOwner($owner) as $class) {
+            foreach ($this->entries->strategiesOf($this->entries->get($class), RelatedChangeStrategy::class) as $strategy) {
                 if (is_a($owner, $strategy->owner(), true) && $strategy->usesAny($keys)) {
                     $classes[] = $class;
                 }
@@ -175,16 +175,16 @@ class SitemapDependencies
      * @param  'created'|'updated'|'deleted'|null  $event
      * @return list<EventDrivenStrategy>
      */
-    private function strategiesFor(SitemapEntry $entry, string $model, ?string $event, bool $media = false): array
+    private function strategiesFor(SitemapEntry $entry, string $model, ?string $event, bool $related = false): array
     {
         return array_values(array_filter(
             $this->entries->strategiesOf($entry, EventDrivenStrategy::class),
-            static function (EventDrivenStrategy $strategy) use ($model, $event, $media): bool {
+            static function (EventDrivenStrategy $strategy) use ($model, $event, $related): bool {
                 if ($event !== null && ! in_array($event, $strategy->events(), true)) {
                     return false;
                 }
 
-                if ($media && $strategy instanceof EloquentModelChanges && ! $strategy->followsMediaUpdates()) {
+                if ($related && $strategy instanceof EloquentModelChanges && ! $strategy->followsRelatedUpdates()) {
                     return false;
                 }
 
@@ -230,7 +230,7 @@ class SitemapDependencies
         return SitemapChangeIndex::remember($key, function (): SitemapChangeIndex {
             $byModel = [];
             $byDependency = [];
-            $byMediaOwner = [];
+            $byRelatedOwner = [];
 
             foreach ($this->entries->all() as $class => $entry) {
                 foreach ($this->entries->models($entry) as $model) {
@@ -243,12 +243,12 @@ class SitemapDependencies
                     }
                 }
 
-                foreach ($this->entries->strategiesOf($entry, MediaChanges::class) as $strategy) {
-                    $byMediaOwner[$strategy->owner()][] = $class;
+                foreach ($this->entries->strategiesOf($entry, RelatedChangeStrategy::class) as $strategy) {
+                    $byRelatedOwner[$strategy->owner()][] = $class;
                 }
             }
 
-            return new SitemapChangeIndex($byModel, $byDependency, $byMediaOwner);
+            return new SitemapChangeIndex($byModel, $byDependency, $byRelatedOwner);
         });
     }
 }

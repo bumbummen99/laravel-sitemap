@@ -84,7 +84,7 @@ composer lint
    publication while another build runs or if the build fails.
 
 The build only needs the `SitemapEntry` contract. Sources that also track
-model or media changes can add those change strategies; the
+model or related-data changes can add those change strategies; the
 `TracksSitemapEntryChanges` concern supplies the default model-tracking behavior.
 
 ### Revisioned caches
@@ -98,6 +98,11 @@ Laravel's default connection. The next read fills the cache. Neither cache
 shares values read inside a transaction.
 
 ## Tests
+
+Spatie Media Library event listeners, deferred notifications, configuration and real upload tests
+live in `skyraptor/laravel-sitemap-spatie-medialibrary`. Core tests the generic
+`RelatedChangeStrategy`, `RelatedModelUsageIndex`, `relatedChanged()` routing and
+`EloquentModelChanges(relatedUpdates: false)` behavior without installing Media Library.
 
 Run all tests:
 

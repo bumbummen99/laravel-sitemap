@@ -8,12 +8,12 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use LogicException;
 use SkyRaptor\LaravelSitemap\ChangeStrategies\EloquentModelChanges;
-use SkyRaptor\LaravelSitemap\ChangeStrategies\MediaChanges;
 use SkyRaptor\LaravelSitemap\Contracts\ChangeStrategy;
 use SkyRaptor\LaravelSitemap\Contracts\DependencyChangeStrategy;
 use SkyRaptor\LaravelSitemap\Contracts\DeploymentStrategy;
 use SkyRaptor\LaravelSitemap\Contracts\EventDrivenStrategy;
 use SkyRaptor\LaravelSitemap\Contracts\HasChangeStrategies;
+use SkyRaptor\LaravelSitemap\Contracts\RelatedChangeStrategy;
 use SkyRaptor\LaravelSitemap\Contracts\SharedChangeStrategies;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Entries\SitemapEntry as SingleUrlEntry;
@@ -163,8 +163,8 @@ class SitemapEntries
 
         foreach ($this->strategies($entry) as $strategy) {
             if (! $strategy instanceof DeploymentStrategy && ! $strategy instanceof EventDrivenStrategy
-                && ! $strategy instanceof DependencyChangeStrategy && ! $strategy instanceof MediaChanges) {
-                throw new LogicException('Sitemap strategies must implement '.DeploymentStrategy::class.', '.EventDrivenStrategy::class.' or '.DependencyChangeStrategy::class.', or be a built-in strategy.');
+                && ! $strategy instanceof DependencyChangeStrategy && ! $strategy instanceof RelatedChangeStrategy) {
+                throw new LogicException('Sitemap strategies must implement '.DeploymentStrategy::class.', '.EventDrivenStrategy::class.', '.DependencyChangeStrategy::class.' or '.RelatedChangeStrategy::class.'.');
             }
 
             $key = $strategy->key();
@@ -185,7 +185,7 @@ class SitemapEntries
 
         // Recorded changes name the entry's page, so an entry without one could never be refreshed.
         if ($recorded && $entry->modificationPage() === null) {
-            throw new LogicException('Missing sitemap modification page for '.$entry::class.', required by its model, dependency or media strategies.');
+            throw new LogicException('Missing sitemap modification page for '.$entry::class.', required by its model, dependency or related strategies.');
         }
     }
 

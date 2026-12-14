@@ -27,7 +27,6 @@ use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\View;
-use SkyRaptor\LaravelSitemap\ChangeStrategies\MediaChanges;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Entries\EloquentSitemapEntry;
 use SkyRaptor\LaravelSitemap\Enums\GenerationAttempt;
@@ -47,6 +46,7 @@ use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotStore;
 use SkyRaptor\LaravelSitemap\Services\TemporarySitemapStream;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\CallbackSitemapEntry;
+use SkyRaptor\LaravelSitemap\Tests\Fixtures\RelatedChanges;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapPostsEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestEntry;
 use SkyRaptor\LaravelSitemap\Tests\Fixtures\SitemapTestModel;
@@ -1648,13 +1648,13 @@ it('records a durable rebuild when generation is requested', function (): void {
     Queue::assertPushed(GenerateSitemap::class);
 });
 
-it('records sitemap changes only for pages referencing a changed media item', function (): void {
+it('records sitemap changes only for pages referencing a changed related item', function (): void {
     Queue::fake([GenerateSitemap::class]);
     $entry = new class extends SitemapTestEntry
     {
         public function changeStrategies(): array
         {
-            return [...parent::changeStrategies(), new MediaChanges(User::class, static fn (array $keys): bool => in_array(42, $keys, true))];
+            return [...parent::changeStrategies(), new RelatedChanges(User::class, static fn (array $keys): bool => in_array(42, $keys, true))];
         }
     };
     $unrelatedEntry = new class extends SitemapTestEntry
@@ -1666,27 +1666,27 @@ it('records sitemap changes only for pages referencing a changed media item', fu
     };
     config(['laravel-sitemap.entries' => [$entry::class, $unrelatedEntry::class]]);
 
-    app(LaravelSitemap::class)->ownerMediaChanged(User::class, [17]);
+    app(LaravelSitemap::class)->relatedChanged(User::class, [17]);
     $this->assertDatabaseCount('sitemap_changes', 0);
     Queue::assertNotPushed(GenerateSitemap::class);
 
-    app(LaravelSitemap::class)->ownerMediaChanged(User::class, [42]);
+    app(LaravelSitemap::class)->relatedChanged(User::class, [42]);
     expect(DB::table('sitemap_changes')->pluck('page')->all())->toBe(['test']);
     Queue::assertPushed(GenerateSitemap::class);
 });
 
-it('resolves only media-aware entries after building the process dependency index', function (): void {
+it('resolves only related-aware entries after building the process dependency index', function (): void {
     Queue::fake([GenerateSitemap::class]);
-    $mediaChecks = 0;
+    $relatedChecks = 0;
     $unrelatedResolved = 0;
-    $mediaEntryClass = (new class($mediaChecks) extends SitemapTestEntry
+    $relatedEntryClass = (new class($relatedChecks) extends SitemapTestEntry
     {
-        public function __construct(private int &$mediaChecks) {}
+        public function __construct(private int &$relatedChecks) {}
 
         public function changeStrategies(): array
         {
-            return [...parent::changeStrategies(), new MediaChanges(User::class, function (array $keys): bool {
-                $this->mediaChecks++;
+            return [...parent::changeStrategies(), new RelatedChanges(User::class, function (array $keys): bool {
+                $this->relatedChecks++;
 
                 return in_array(42, $keys, true);
             })];
@@ -1700,21 +1700,21 @@ it('resolves only media-aware entries after building the process dependency inde
         }
     })::class;
 
-    app()->bind($mediaEntryClass, function () use (&$mediaChecks, $mediaEntryClass): SitemapTestEntry {
-        return new $mediaEntryClass($mediaChecks);
+    app()->bind($relatedEntryClass, function () use (&$relatedChecks, $relatedEntryClass): SitemapTestEntry {
+        return new $relatedEntryClass($relatedChecks);
     });
     app()->bind($unrelatedEntryClass, function () use (&$unrelatedResolved, $unrelatedEntryClass): SitemapTestEntry {
         $unrelatedResolved++;
 
         return new $unrelatedEntryClass;
     });
-    config(['laravel-sitemap.entries' => [$mediaEntryClass, $unrelatedEntryClass]]);
+    config(['laravel-sitemap.entries' => [$relatedEntryClass, $unrelatedEntryClass]]);
 
-    app(LaravelSitemap::class)->ownerMediaChanged(User::class, [17]);
+    app(LaravelSitemap::class)->relatedChanged(User::class, [17]);
     app()->forgetInstance(SitemapEntries::class);
-    app(LaravelSitemap::class)->ownerMediaChanged(User::class, [42]);
+    app(LaravelSitemap::class)->relatedChanged(User::class, [42]);
 
-    expect($mediaChecks)->toBe(2)
+    expect($relatedChecks)->toBe(2)
         ->and($unrelatedResolved)->toBe(1)
         ->and(DB::table('sitemap_changes')->pluck('page')->all())->toBe(['test']);
 });

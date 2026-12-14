@@ -10,10 +10,7 @@ use SkyRaptor\LaravelSitemap\Console\Commands\RecoverSitemapCommand;
 use SkyRaptor\LaravelSitemap\Services\LaravelSitemap;
 use SkyRaptor\LaravelSitemap\Services\SitemapArtifactStates;
 use SkyRaptor\LaravelSitemap\Services\SitemapEntries;
-use SkyRaptor\LaravelSitemap\Support\DeferredMediaChanges;
-use SkyRaptor\LaravelSitemap\Support\MediaOwners;
 use SkyRaptor\LaravelSitemap\Support\ModelChangeTracking;
-use SkyRaptor\LaravelSitemap\Support\SpatieMediaTracking;
 
 class LaravelSitemapServiceProvider extends ServiceProvider
 {
@@ -23,7 +20,6 @@ class LaravelSitemapServiceProvider extends ServiceProvider
 
         $this->app->singleton(LaravelSitemap::class);
         $this->app->singleton(SitemapEntries::class);
-        $this->app->scoped(DeferredMediaChanges::class);
         $this->app->scoped(SitemapArtifactStates::class);
     }
 
@@ -33,10 +29,6 @@ class LaravelSitemapServiceProvider extends ServiceProvider
         $this->loadViewsFrom(__DIR__.'/../../resources/views', 'laravel-sitemap');
 
         ModelChangeTracking::register();
-
-        if (MediaOwners::fromConfiguration()->owners !== []) {
-            $this->app->make(SpatieMediaTracking::class)->register();
-        }
 
         if (! $this->app->runningInConsole()) {
             return;
