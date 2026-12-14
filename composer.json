@@ -35,7 +35,7 @@
         "spatie/laravel-settings": "^3.10.2"
     },
     "suggest": {
-        "skyraptor/laravel-sitemap-filament-media-library": "v0.1.0-beta.1 for the optional Filament Media Library Pro integration",
+        "skyraptor/laravel-sitemap-filament-media-library": "v0.1.0-beta.3 for the optional Filament Media Library Pro integration",
         "spatie/laravel-medialibrary": "^11.21 for the optional media tracking integration",
         "spatie/laravel-settings": "^3.10.2 for the optional tracked settings integration"
     },

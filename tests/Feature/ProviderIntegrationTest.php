@@ -207,6 +207,47 @@ class ProviderIntegrationTest extends TestCase
         $this->assertDatabaseHas('sitemap_changes', ['page' => 'posts', 'model' => SitemapTestModel::class, 'model_key' => '7']);
     }
 
+    public function test_entries_ignoring_media_updates_are_not_refreshed_by_media_their_records_show(): void
+    {
+        Queue::fake([GenerateSitemap::class]);
+        $listing = new class extends SitemapEntry
+        {
+            public function modificationPage(): string
+            {
+                return 'listing';
+            }
+
+            public function getUrl(): string
+            {
+                return 'https://example.test/listing';
+            }
+
+            public function changeStrategies(): array
+            {
+                return [new EloquentModelChanges([SitemapTestModel::class], mediaUpdates: false)];
+            }
+        };
+        config(['laravel-sitemap.entries' => [SitemapPostsEntry::class, $listing::class]]);
+        $this->app->instance('test.media-usage-index', new class implements MediaUsageIndex
+        {
+            public function recordsShowing(string $owner, array $keys): array
+            {
+                return [SitemapTestModel::class => [7]];
+            }
+        });
+        $this->app->tag(['test.media-usage-index'], MediaUsageIndex::class);
+
+        LaravelSitemap::ownerMediaChanged(MediaPost::class, [3]);
+
+        $this->assertDatabaseHas('sitemap_changes', ['page' => 'posts', 'model_key' => '7']);
+        $this->assertDatabaseMissing('sitemap_changes', ['page' => 'listing']);
+
+        $model = SitemapTestModel::query()->createQuietly(['published' => false]);
+        $model->update(['published' => true]);
+
+        $this->assertDatabaseHas('sitemap_changes', ['page' => 'listing', 'model_key' => (string) $model->getKey()]);
+    }
+
     public function test_an_untracked_media_change_without_media_usage_indexes_runs_no_queries(): void
     {
         $queries = 0;
