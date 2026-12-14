@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Contracts;
 
 /**
- * What an entry's URLs depend on. Implement DeploymentStrategy or EventDrivenStrategy, or use the
- * built-in SettingsChanges and MediaChanges strategies.
+ * What an entry's URLs depend on. Implement DeploymentStrategy or EventDrivenStrategy, or use an
+ * integration package's strategy.
  */
 interface ChangeStrategy
 {

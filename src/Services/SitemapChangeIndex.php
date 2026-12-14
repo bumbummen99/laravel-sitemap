@@ -21,30 +21,30 @@ final class SitemapChangeIndex
     private array $entriesByModel = [];
 
     /** @var array<class-string, list<non-empty-string>> */
-    private array $entriesBySettings = [];
+    private array $entriesByDependency = [];
 
     /** @var array<class-string<Model>, list<non-empty-string>> */
-    private array $entriesByMediaOwner;
+    private array $entriesByRelatedOwner;
 
     /** @var array<class-string<Model>, list<non-empty-string>> */
     private array $modelMatches = [];
 
     /** @var array<class-string, list<non-empty-string>> */
-    private array $settingsMatches = [];
+    private array $dependencyMatches = [];
 
     /** @var array<class-string<Model>, list<non-empty-string>> */
-    private array $mediaOwnerMatches = [];
+    private array $relatedOwnerMatches = [];
 
     /**
      * @param  array<class-string<Model>, list<non-empty-string>>  $entriesByModel
-     * @param  array<class-string, list<non-empty-string>>  $entriesBySettings
-     * @param  array<class-string<Model>, list<non-empty-string>>  $entriesByMediaOwner
+     * @param  array<class-string, list<non-empty-string>>  $entriesByDependency
+     * @param  array<class-string<Model>, list<non-empty-string>>  $entriesByRelatedOwner
      */
-    public function __construct(array $entriesByModel, array $entriesBySettings, array $entriesByMediaOwner)
+    public function __construct(array $entriesByModel, array $entriesByDependency, array $entriesByRelatedOwner)
     {
         $this->entriesByModel = $entriesByModel;
-        $this->entriesBySettings = $entriesBySettings;
-        $this->entriesByMediaOwner = $entriesByMediaOwner;
+        $this->entriesByDependency = $entriesByDependency;
+        $this->entriesByRelatedOwner = $entriesByRelatedOwner;
     }
 
     /** @param Closure(): self $build */
@@ -68,12 +68,12 @@ final class SitemapChangeIndex
     }
 
     /**
-     * @param  class-string  $settings
+     * @param  class-string  $dependency
      * @return list<non-empty-string>
      */
-    public function entriesForSettings(string $settings): array
+    public function entriesForDependency(string $dependency): array
     {
-        return $this->settingsMatches[$settings] ??= $this->matchingEntries($settings, $this->entriesBySettings);
+        return $this->dependencyMatches[$dependency] ??= $this->matchingEntries($dependency, $this->entriesByDependency);
     }
 
     /** @return list<class-string<Model>> */
@@ -86,9 +86,9 @@ final class SitemapChangeIndex
      * @param  class-string<Model>  $owner
      * @return list<non-empty-string>
      */
-    public function entriesForMediaOwner(string $owner): array
+    public function entriesForRelatedOwner(string $owner): array
     {
-        return $this->mediaOwnerMatches[$owner] ??= $this->matchingEntries($owner, $this->entriesByMediaOwner);
+        return $this->relatedOwnerMatches[$owner] ??= $this->matchingEntries($owner, $this->entriesByRelatedOwner);
     }
 
     /**

@@ -11,6 +11,7 @@ use RuntimeException;
 use SkyRaptor\LaravelSitemap\Contracts\KeyedSitemapEntry;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Enums\RenderOutcome;
+use SkyRaptor\LaravelSitemap\Support\Deadline;
 use Throwable;
 
 /**
@@ -43,7 +44,7 @@ class StagedUrls
      * leased by another worker. An entry no longer configured stages nothing; the next build
      * removes it.
      *
-     * @param  float|null  $deadline  A microtime() after which no further chunk starts.
+     * @param  Deadline|null  $deadline  After which no further chunk starts.
      * @param  bool  $takeOver  Lease chunks of other workers too, so the entry is staged without waiting for them.
      * @param  (Closure(): void)|null  $moreWork  Called while chunks are left to reserve, to enlist another worker.
      */
@@ -52,7 +53,7 @@ class StagedUrls
         string $build,
         string $entryKey,
         ?SitemapEntry $entry,
-        ?float $deadline,
+        ?Deadline $deadline,
         bool $takeOver = false,
         ?Closure $moreWork = null,
     ): RenderOutcome {
@@ -78,7 +79,7 @@ class StagedUrls
             if (! $staging) {
                 return RenderOutcome::Rendered;
             }
-        } while ($deadline === null || microtime(true) < $deadline);
+        } while ($deadline === null || ! $deadline->passed());
 
         return RenderOutcome::Paused;
     }

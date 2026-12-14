@@ -10,6 +10,7 @@ use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Queue\Jobs\SyncJob;
 use SkyRaptor\LaravelSitemap\Enums\RenderOutcome;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
+use SkyRaptor\LaravelSitemap\Support\Deadline;
 use Throwable;
 
 /**
@@ -42,7 +43,7 @@ class RenderSitemapEntry implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
     public function handle(SitemapGenerator $generator): void
     {
-        $deadline = microtime(true) + $this->timeout / 2;
+        $deadline = Deadline::in($this->timeout / 2);
         // A job run inline renders the rest itself, rather than nesting further jobs.
         $enlisted = $this->job === null || $this->job instanceof SyncJob;
 
