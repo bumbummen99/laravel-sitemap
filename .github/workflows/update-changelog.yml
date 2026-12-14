@@ -6,6 +6,8 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
+  actions: write
 
 jobs:
   update:
@@ -24,9 +26,14 @@ jobs:
           latest-version: ${{ github.event.release.name }}
           release-notes: ${{ github.event.release.body }}
 
-      - name: Commit updated changelog
-        uses: stefanzweifel/git-auto-commit-action@d0b01107b5db882071f96de5dd4b54961ea93f4c # v7
+      - name: Create Pull Request
+        id: pull-request
+        uses: peter-evans/create-pull-request@v8
         with:
-          branch: master
-          commit_message: Update CHANGELOG
-          file_pattern: CHANGELOG.md
+          branch: update-changelog
+          base: master
+          add-paths: CHANGELOG.md
+          commit-message: Update CHANGELOG
+          title: Update CHANGELOG
+          body: Automatically update CHANGELOG.md with the latest release notes.
+          sign-commits: true
