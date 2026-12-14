@@ -36,7 +36,7 @@ Use this skill when a Laravel application needs to integrate the Laravel Sitemap
 - For Spatie Settings, install `skyraptor/laravel-sitemap-spatie-settings` and return `new SettingsChanges([SiteSettings::class])` from the entry's `changeStrategies()`. Those classes implement `SkyRaptor\LaravelSitemapSpatieSettings\Contracts\TrackedSettings` and use `SkyRaptor\LaravelSitemapSpatieSettings\Concerns\TracksSitemapSettings`.
 - For Spatie Media Library, install `skyraptor/laravel-sitemap-spatie-medialibrary` and set `laravel-sitemap-spatie-medialibrary.media_owner` to the owner model or list. Import `MediaChanges` from `SkyRaptor\LaravelSitemapSpatieMedialibrary\ChangeStrategies` for gallery pages. Manual media notifications use the companion's `LaravelSitemapSpatieMedialibrary` facade.
 - For any integration's keyed related-data changes, call core's `LaravelSitemap::relatedChanged($ownerClass, $keys)`. Tag implementations of `SkyRaptor\LaravelSitemap\Contracts\RelatedModelUsageIndex` to find records depending on that data. `recordsShowing($owner, $keys)` returns `[Post::class => [$postKey, ...]]`; updates respect `EloquentModelChanges(relatedUpdates: false)`. Whole-page integration strategies implement `RelatedChangeStrategy` with `owner()` and `usesAny($keys)`.
-- Filament Media Library integrations must target the extracted media companion and core's generic related-data APIs. Do not combine this core version with older companions using `MediaUsageIndex` or core's removed media facade methods.
+- For Filament Media Library Pro, install `skyraptor/laravel-sitemap-filament-media-library`; it builds on the Spatie Media Library companion.
 
 ### 3. Configure the cache and generation
 

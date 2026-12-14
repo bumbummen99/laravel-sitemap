@@ -302,8 +302,6 @@ Install the companion integration package:
 composer require skyraptor/laravel-sitemap-spatie-settings
 ```
 
-When upgrading from an earlier version, remove `settings_integration` from the sitemap config, move `shared.settings` to the `shared` list of the integration's `laravel-sitemap-spatie-settings` config, and replace the core `SettingsChanges`, `TracksSitemapSettings`, and `TrackedSettings` imports with their companion-package namespaces.
-
 Then declare tracked settings on the entry:
 
 ```php
@@ -372,11 +370,9 @@ php artisan vendor:publish --tag=laravel-sitemap-spatie-medialibrary-config
 
 The companion tracks uploads, deletions, moves, conversions and owner edits. Its `SkyRaptor\LaravelSitemapSpatieMedialibrary\ChangeStrategies\MediaChanges` strategy supports gallery pages; core's `RelatedModelUsageIndex` supports records embedding shared files. See the companion README for usage, transaction guarantees and manual notifications.
 
-When upgrading, move `laravel-sitemap.media_owner` to `laravel-sitemap-spatie-medialibrary.media_owner`, import `MediaChanges` from the companion, and rename `EloquentModelChanges`'s `mediaUpdates:` argument to `relatedUpdates:`. Replace `MediaUsageIndex` imports and container tags with core's `RelatedModelUsageIndex`. Move manual `mediaChanged()` and `ownerMediaChanged()` calls to the companion's `SkyRaptor\LaravelSitemapSpatieMedialibrary\Facades\LaravelSitemapSpatieMedialibrary` facade, or use core's generic `LaravelSitemap::relatedChanged($ownerClass, $keys)`.
-
 ### Filament Media Library
 
-The [Filament companion](https://github.com/bumbummen99/laravel-sitemap-filament-media-library) indexes which records show shared library items in `MediaPicker` columns and `RichEditor` content. It must target the extracted Spatie Media Library companion and core's `RelatedModelUsageIndex`; older versions using core's removed media APIs are not compatible with this extraction.
+The [Filament companion](https://github.com/bumbummen99/laravel-sitemap-filament-media-library) indexes which records show shared library items in `MediaPicker` columns and `RichEditor` content. It builds on the Spatie Media Library companion.
 
 ## Changelog
 
