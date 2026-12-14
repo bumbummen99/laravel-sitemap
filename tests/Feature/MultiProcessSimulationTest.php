@@ -33,9 +33,9 @@ use Symfony\Component\Finder\SplFileInfo;
  * and a deploy restarts every worker. Each failure follows as soon as the fleet has published
  * a newer sitemap after the previous one, so nothing waits on a fixed schedule.
  *
- * Killed and frozen workers keep the build lock until its TTL expires; the test releases it
- * right away instead of waiting two minutes. Set SITEMAP_SIMULATION_SECONDS to keep the
- * traffic going for longer soak runs and SITEMAP_SIMULATION_REPORT=1 to print what happened.
+ * Killed and frozen workers keep the build lock and chunk lease until their TTLs expire; the test
+ * releases them right away instead of waiting two minutes. Set SITEMAP_SIMULATION_SECONDS to keep
+ * the traffic going for longer soak runs and SITEMAP_SIMULATION_REPORT=1 to print what happened.
  */
 
 it('serves fresh and consistent sitemaps from a fleet of concurrent processes', function (): void {
@@ -190,8 +190,11 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
 
         $this->fail('No worker started a build');
     };
-    // The lock TTL would expire on its own two minutes later.
-    $expireBuildLock = static fn () => app(SitemapSnapshotCache::class)->generationLock()->forceRelease();
+    // The generation lock and chunk leases expire on their own after two minutes.
+    $expireBuildLocks = static function (): void {
+        app(SitemapSnapshotCache::class)->generationLock()->forceRelease();
+        DB::table('sitemap_build_chunks')->update(['leased_until' => 0]);
+    };
     $publishedRevision = static fn (): ?int => app(SitemapSnapshotStore::class)->publishedRevision();
     // The revision the cache pointer names, or 0 while the cache has none.
     $activeRevision = static fn (): int => app(SitemapSnapshotCache::class)->activePublicationId()->revision ?? 0;
@@ -369,17 +372,17 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
         };
         $events = [
             'crashed build' => $crash,
-            'killed build' => function () use (&$stats, &$expectedExits, $holdBuild, $expireBuildLock): void {
+            'killed build' => function () use (&$stats, &$expectedExits, $holdBuild, $expireBuildLocks): void {
                 [$worker, $marker] = $holdBuild();
                 // The process forgets its id once it has exited.
                 $expectedExits[(int) $worker->id()] = true;
                 $worker->signal(SIGKILL);
                 $worker->wait();
-                $expireBuildLock();
+                $expireBuildLocks();
                 File::delete($marker);
                 $stats['killed builds']++;
             },
-            'frozen build' => function () use (&$stats, $holdBuild, $expireBuildLock, $publishedRevision): void {
+            'frozen build' => function () use (&$stats, $holdBuild, $expireBuildLocks, $publishedRevision): void {
                 // The frozen build has read its data; a newer build publishes before it resumes.
                 [$worker, $marker] = $holdBuild();
                 $worker->signal(SIGSTOP);
@@ -387,7 +390,7 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
                 try {
                     File::delete($marker);
                     $revision = $publishedRevision();
-                    $expireBuildLock();
+                    $expireBuildLocks();
 
                     for ($attempt = 0; $publishedRevision() === $revision; $attempt++) {
                         $this->assertLessThan(300, $attempt, 'No worker took over from a frozen build');
@@ -398,7 +401,7 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
                 }
                 $stats['frozen builds']++;
             },
-            'frozen publication' => function () use (&$stats, $run, $expireBuildLock, $publishedRevision, $activeRevision): void {
+            'frozen publication' => function () use (&$stats, $run, $expireBuildLocks, $publishedRevision, $activeRevision): void {
                 // A build has committed its revision but not switched over; a newer build publishes first.
                 $frozen = $run.DIRECTORY_SEPARATOR.SimulationEnvironment::FROZEN_PUBLICATION;
                 touch($run.DIRECTORY_SEPARATOR.SimulationEnvironment::FREEZE_TRIGGER);
@@ -410,7 +413,7 @@ it('serves fresh and consistent sitemaps from a fleet of concurrent processes', 
 
                 try {
                     $revision = $publishedRevision();
-                    $expireBuildLock();
+                    $expireBuildLocks();
 
                     for ($attempt = 0; $activeRevision() <= $revision; $attempt++) {
                         $this->assertLessThan(300, $attempt, 'No worker published over a frozen publication');
