@@ -87,15 +87,7 @@ class LaravelSitemapServiceProvider extends ServiceProvider
             __DIR__.'/../../config/laravel-sitemap.php' => config_path('laravel-sitemap.php'),
         ], ['laravel-sitemap', 'laravel-sitemap-config']);
 
-        $migrations = __DIR__.'/../../database/migrations';
-
-        if (config('laravel-sitemap.load_migrations')) {
-            $this->loadMigrationsFrom($migrations);
-        } else {
-            $this->publishesMigrations([
-                $migrations => database_path('migrations'),
-            ], ['laravel-sitemap', 'laravel-sitemap-migrations']);
-        }
+        $this->loadMigrationsFrom(__DIR__.'/../../database/migrations');
 
         $this->commands([
             GenerateSitemapCommand::class,

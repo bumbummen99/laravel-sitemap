@@ -40,7 +40,11 @@ php artisan vendor:publish --tag="laravel-sitemap-config"
 php artisan migrate
 ```
 
-Before upgrading an app that previously published the sitemap migrations under different filenames, set `load_migrations` to `false` and keep those copies. In that mode, copy only new migration files into your app: republishing the whole directory can give an already-applied migration a second filename. With automatic loading, run `migrate` before restarting web and worker processes; there is nothing to publish.
+Run `migrate` before restarting web and worker processes; the package always loads its migrations from `vendor/`, and they cannot be published.
+
+### Upgrading from published migrations
+
+If an app previously set `load_migrations` to `false` and published the package migrations, remove that setting. If a published migration has not run yet, delete its app copy and let the package migration run. If it has already run, first back up the database and rename its row in the `migrations` table to the matching package migration filename (without `.php`), preserving its batch. Laravel assigns published migrations a new timestamp, so deleting an already-run copy without updating this row makes the package migration run again against existing tables. Remove the app copies after reconciling the rows.
 
 ## Usage
 

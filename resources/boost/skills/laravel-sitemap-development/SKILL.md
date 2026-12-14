@@ -24,7 +24,7 @@ Use this skill when a Laravel application needs to integrate the Laravel Sitemap
 
 ### 2. Configure entries and tracking
 
-- Publish the config with `laravel-sitemap-config`, then run `php artisan migrate`. Apps keeping migrations previously published under different filenames should set `load_migrations` to `false` and copy only new migration files.
+- Publish the config with `laravel-sitemap-config`, then run `php artisan migrate`. Migrations are always loaded from the package and cannot be published. Apps upgrading from previously published migrations should follow the README's migration upgrade instructions.
 - Register `SkyRaptor\LaravelSitemap\Entries\SitemapEntry` classes for fixed URLs, or `SkyRaptor\LaravelSitemap\Entries\EloquentSitemapEntry` classes for one URL per model, in `laravel-sitemap.entries`.
 - If an entry needs its own base class, implement `SkyRaptor\LaravelSitemap\Contracts\SitemapEntry` directly. To declare change strategies, implement `Contracts\HasChangeStrategies` with `Concerns\TracksSitemapEntryChanges`.
 - For dynamic entries, implement `query(): Builder`. Each URL uses that model's `updated_at` as `lastmod`; override `lastModificationDateFor(Model $model)` for another date. Unknown dates omit `lastmod`, and the package never invents one. For static content, override `getLastModificationDate()` and return your own baseline date. Models implementing Spatie's `Sitemapable` are mapped automatically; otherwise implement `getUrlForModel(Model $model)`.

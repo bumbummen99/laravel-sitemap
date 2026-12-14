@@ -52,7 +52,7 @@ Provider wiring anti-patterns:
 ## Examples
 
 - Add an Artisan command: create the command class under `src/Console/Commands`, register it in the `commands` array inside the `runningInConsole()` guard, add a feature test for observable console output, and document the command if it is user-facing.
-- Add a publishable migration: place the migration in `database/migrations`, wire it through a console-guarded `publishesMigrations` call with a `laravel-sitemap-migrations` tag, and test publish behavior with Testbench.
+- Keep package-owned migrations in `database/migrations` and load them with `loadMigrationsFrom`; do not publish them. Only add a migration publish tag when the package intentionally requires app-owned schema copies.
 - Wire a new publish tag by adding a `publishes` map inside the existing console-guarded publishing method and naming the tag with `laravel-sitemap-*`.
 
 ## Anti-Patterns
