@@ -27,12 +27,14 @@ final readonly class EloquentModelChanges implements EventDrivenStrategy
      * @param  list<mixed>  $models
      * @param  list<mixed>  $events
      * @param  (Closure(Model, 'created'|'updated'|'deleted'): bool)|null  $when  Ignores model events it rejects; bulk changes recorded with modelsChanged() always apply.
+     * @param  bool  $mediaUpdates  Whether media changes of the listed models, of media they own or show, count as their update.
      */
     public function __construct(
         array $models,
         array $events = self::EVENTS,
         private bool $wholeEntry = false,
         private ?Closure $when = null,
+        private bool $mediaUpdates = true,
     ) {
         if ($models === [] || $events === []) {
             throw new InvalidArgumentException('Eloquent change strategies require models and events.');
@@ -70,7 +72,15 @@ final readonly class EloquentModelChanges implements EventDrivenStrategy
         sort($models);
         sort($events);
 
-        return 'eloquent:'.hash('sha256', json_encode([$models, $events, $this->wholeEntry], JSON_THROW_ON_ERROR));
+        // Only an opt-out joins the key, so the keys and fingerprints of existing strategies stay the same.
+        $options = $this->mediaUpdates ? [$models, $events, $this->wholeEntry] : [$models, $events, $this->wholeEntry, false];
+
+        return 'eloquent:'.hash('sha256', json_encode($options, JSON_THROW_ON_ERROR));
+    }
+
+    public function followsMediaUpdates(): bool
+    {
+        return $this->mediaUpdates;
     }
 
     /** @return list<class-string<Model>> */

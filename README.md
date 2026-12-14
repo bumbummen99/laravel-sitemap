@@ -14,10 +14,10 @@ Incremental sitemap generation with durable change tracking, on a queue worker o
 
 ## Installation
 
-Install the `v0.1.0-beta.1` release via Composer. PHP's zlib extension is optional; when installed, it reduces stored sitemap entry data:
+Install the `v0.1.0-beta.2` release via Composer. PHP's zlib extension is optional; when installed, it reduces stored sitemap entry data:
 
 ```bash
-composer require skyraptor/laravel-sitemap:v0.1.0-beta.1
+composer require skyraptor/laravel-sitemap:v0.1.0-beta.2
 ```
 
 You may publish all of the package's resources at once:
@@ -201,7 +201,7 @@ Choose a strategy by where a change comes from, so detection costs something onl
 
 Each file is read at most once per deployment however many entries depend on it, and all stored file states are loaded with one query. `FileContentHash` stores each file's hash in `sitemap_artifact_states`; its `lastmod` is the time a file's content was first observed and each time it later changes. Files are identified by their path within the application, so deploying unchanged files to a new release directory keeps their dates. Set `release` in the published config, for example to `env('SITEMAP_RELEASE')` holding the deployed commit hash, to skip change detection when a deployment runs again for a release it already synchronized.
 
-`EloquentModelChanges` reacts to the listed model events immediately. By default, it invalidates only URLs for the changed model keys (including an old key when a primary key changes); set `wholeEntry: true` when the event affects every URL in the entry. Pass `when: fn (Model $model, string $event): bool` to ignore some model events; changes recorded with `LaravelSitemap::modelsChanged()` always apply. Model, settings and media strategies require an entry `modificationPage()`. Each entry may list a strategy with the same key only once.
+`EloquentModelChanges` reacts to the listed model events immediately. By default, it invalidates only URLs for the changed model keys (including an old key when a primary key changes); set `wholeEntry: true` when the event affects every URL in the entry. Pass `when: fn (Model $model, string $event): bool` to ignore some model events; changes recorded with `LaravelSitemap::modelsChanged()` always apply. Set `mediaUpdates: false` when the entry does not show the media of those models, such as a blog index listing posts whose body images do not appear on it: media changes of the models, of media they own or show, then skip the entry, while their saves still apply. Model, settings and media strategies require an entry `modificationPage()`. Each entry may list a strategy with the same key only once.
 
 Deployment strategy dates apply to every URL of the entry when rendering: a URL without `lastmod`, or with an older one, gets the latest known deployment date. Custom `DeploymentStrategy` implementations must return stable fingerprints and identifiers, use inexpensive checks, and keep their dependency state unchanged while a build is running. Use `EventDrivenStrategy` to define other Eloquent event scopes; its `affectedKeys()` returns the model keys or `null` to invalidate the whole entry.
 
@@ -344,7 +344,7 @@ An empty list records nothing. To explicitly rebuild every entry, use `SitemapCh
 
 Media tracking is optional and requires `spatie/laravel-medialibrary` (`composer require spatie/laravel-medialibrary`). Set `media_owner` to the Eloquent class that owns the media files, e.g. `Post::class`, or to a list such as `[Post::class, Project::class]`. A media change then counts as an `updated` change of its owner: entries that track the owner model (`EloquentModelChanges` with the `updated` event) re-render only that owner's URLs, without querying or scanning other entries, so an `EloquentSitemapEntry` listing posts can include image tags at constant cost. Moving media to another model refreshes both owners. For pages that show another model's media, such as a gallery, add `new MediaChanges(Owner::class)` to the entry, which needs a modification page. It re-renders the whole entry when media of any owner of that class changes, also when the owner itself is edited or deleted; pass `usesAny: fn (array $ownerKeys): bool` to check whether the page shows any of the changed owners. Only entries with a `MediaChanges` strategy for the owner are checked. The package listens to Spatie's media model, file and conversion events and owner edits and deletions, and collects committed owner keys once per request, Artisan command or queue attempt using Laravel's deferred callbacks. Dependency declarations are indexed in memory per PHP process, and model events resolve only entries that track the changed model. For other media sources, call `LaravelSitemap::ownerMediaChanged(Post::class, $postKeys)`, which also re-renders records using that media, or with a single owner `LaravelSitemap::mediaChanged($ownerKey)`. File events are best-effort: recovery cannot detect changes that were never recorded.
 
-When records show files owned by a shared library model, such as a post whose thumbnail and embedded images are library items, set `media_owner` to the library model and register a `SkyRaptor\LaravelSitemap\Contracts\MediaUsageIndex`. Its `recordsShowing(string $owner, array $keys)` returns the keys of the records showing the changed media per model class, and those records re-render as `updated` changes. Register implementations from a service provider with `$this->app->tag([PostMediaIndex::class], MediaUsageIndex::class);`. Without a registered index, a media change runs no lookup. The Filament Media Library companion package below provides one.
+When records show files owned by a shared library model, such as a post whose thumbnail and embedded images are library items, set `media_owner` to the library model and register a `SkyRaptor\LaravelSitemap\Contracts\MediaUsageIndex`. Its `recordsShowing(string $owner, array $keys)` returns the keys of the records showing the changed media per model class, and those records re-render as `updated` changes, except in entries tracking them with `mediaUpdates: false`; such an entry can add a `MediaChanges` strategy for the media it does show, e.g. `new MediaChanges(MediaLibraryItem::class, usesAny: fn (array $keys): bool => Post::query()->whereIn('thumbnail_id', $keys)->exists())`. Register implementations from a service provider with `$this->app->tag([PostMediaIndex::class], MediaUsageIndex::class);`. Without a registered index, a media change runs no lookup. The Filament Media Library companion package below provides one.
 
 On cold start, model timestamps cannot reconstruct earlier deletions or unpublishing. For manual database integrations, ensure the underlying data and sitemap records use the same default database connection.
 
@@ -355,7 +355,7 @@ With [Filament Media Library](https://filamentphp.com/plugins/ralphjsmit-media-l
 After configuring Filament Media Library Pro's Composer repository and credentials as described in the companion's installation guide, install it:
 
 ```bash
-composer require "skyraptor/laravel-sitemap:v0.1.0-beta.1" "skyraptor/laravel-sitemap-filament-media-library:v0.1.0-beta.1"
+composer require "skyraptor/laravel-sitemap:v0.1.0-beta.2" "skyraptor/laravel-sitemap-filament-media-library:v0.1.0-beta.3"
 ```
 
 ## Changelog
