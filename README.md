@@ -361,10 +361,16 @@ On cold start, model timestamps cannot reconstruct earlier deletions or unpublis
 
 ### Spatie Media Library
 
-Media tracking lives in [skyraptor/laravel-sitemap-spatie-medialibrary](https://github.com/bumbummen99/laravel-sitemap-spatie-medialibrary). Install the companion, then set `media_owner` in its `laravel-sitemap-spatie-medialibrary` config to an owner model or list of models:
+Media tracking lives in [skyraptor/laravel-sitemap-spatie-medialibrary](https://github.com/bumbummen99/laravel-sitemap-spatie-medialibrary). If the companion is not yet available on Packagist, add its GitHub repository to your application:
 
 ```bash
-composer require skyraptor/laravel-sitemap-spatie-medialibrary
+composer config repositories.laravel-sitemap-spatie-medialibrary vcs https://github.com/bumbummen99/laravel-sitemap-spatie-medialibrary
+```
+
+Install the tagged release, then set `media_owner` in its `laravel-sitemap-spatie-medialibrary` config to an owner model or list of models:
+
+```bash
+composer require "skyraptor/laravel-sitemap-spatie-medialibrary:^0.1.0"
 php artisan vendor:publish --tag=laravel-sitemap-spatie-medialibrary-config
 ```
 
