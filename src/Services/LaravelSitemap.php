@@ -34,6 +34,18 @@ class LaravelSitemap
         $this->dependencies->recordRelatedChanges($owner, $keys);
     }
 
+    /**
+     * Like relatedChanged(), but leaves the owners' own URLs alone, e.g. when the owner models were
+     * saved and their model events already recorded them.
+     *
+     * @param  class-string<Model>  $owner
+     * @param  list<int|string>  $keys
+     */
+    public function relatedDependentsChanged(string $owner, array $keys): void
+    {
+        $this->dependencies->recordRelatedUserChanges($owner, $keys);
+    }
+
     /** @return list<class-string<Model>> Models tracked by the configured entries. */
     public function trackedModels(): array
     {

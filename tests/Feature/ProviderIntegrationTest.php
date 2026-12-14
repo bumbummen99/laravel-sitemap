@@ -248,6 +248,27 @@ class ProviderIntegrationTest extends TestCase
         $this->assertDatabaseHas('sitemap_changes', ['page' => 'listing', 'model_key' => (string) $model->getKey()]);
     }
 
+    public function test_a_related_dependents_change_leaves_the_owner_urls_alone(): void
+    {
+        Queue::fake([GenerateSitemap::class]);
+        $this->app->instance('test.related-usage-index', new class implements RelatedModelUsageIndex
+        {
+            public function recordsShowing(string $owner, array $keys): array
+            {
+                return [SitemapTestModel::class => [7]];
+            }
+        });
+        $this->app->tag(['test.related-usage-index'], RelatedModelUsageIndex::class);
+
+        LaravelSitemap::relatedDependentsChanged(SitemapTestModel::class, [3]);
+
+        $this->assertSame(['7'], DB::table('sitemap_changes')->where('page', 'posts')->pluck('model_key')->all());
+
+        LaravelSitemap::relatedChanged(SitemapTestModel::class, [3]);
+
+        $this->assertDatabaseHas('sitemap_changes', ['page' => 'posts', 'model_key' => '3']);
+    }
+
     public function test_an_untracked_related_change_without_related_model_usage_indexes_runs_no_queries(): void
     {
         $queries = 0;
