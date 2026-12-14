@@ -42,10 +42,6 @@ php artisan migrate
 
 Run `migrate` before restarting web and worker processes; the package always loads its migrations from `vendor/`, and they cannot be published.
 
-### Upgrading from published migrations
-
-If an app previously set `load_migrations` to `false` and published the package migrations, remove that setting. If a published migration has not run yet, delete its app copy and let the package migration run. If it has already run, first back up the database and rename its row in the `migrations` table to the matching package migration filename (without `.php`), preserving its batch. Laravel assigns published migrations a new timestamp, so deleting an already-run copy without updating this row makes the package migration run again against existing tables. Remove the app copies after reconciling the rows.
-
 ## Usage
 
 Define an entry for each sitemap URL:
