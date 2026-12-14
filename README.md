@@ -296,10 +296,10 @@ The default local copy suits all three platforms. On Forge it lives in the site'
 
 ### Settings integration
 
-Install the companion integration package:
+Install the companion integration package from Packagist:
 
 ```bash
-composer require skyraptor/laravel-sitemap-spatie-settings
+composer require "skyraptor/laravel-sitemap-spatie-settings:^0.1.0"
 ```
 
 Then declare tracked settings on the entry:
