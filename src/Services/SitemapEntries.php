@@ -9,17 +9,18 @@ use Illuminate\Database\Eloquent\Model;
 use LogicException;
 use SkyRaptor\LaravelSitemap\ChangeStrategies\EloquentModelChanges;
 use SkyRaptor\LaravelSitemap\ChangeStrategies\MediaChanges;
-use SkyRaptor\LaravelSitemap\ChangeStrategies\SettingsChanges;
 use SkyRaptor\LaravelSitemap\Contracts\ChangeStrategy;
+use SkyRaptor\LaravelSitemap\Contracts\DependencyChangeStrategy;
 use SkyRaptor\LaravelSitemap\Contracts\DeploymentStrategy;
 use SkyRaptor\LaravelSitemap\Contracts\EventDrivenStrategy;
 use SkyRaptor\LaravelSitemap\Contracts\HasChangeStrategies;
+use SkyRaptor\LaravelSitemap\Contracts\SharedChangeStrategies;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Entries\SitemapEntry as SingleUrlEntry;
 
 /**
  * @internal The configured entries and what each depends on: its own change strategies plus the
- * configured shared models and settings.
+ * configured shared models and the shared strategies of integration packages.
  */
 class SitemapEntries
 {
@@ -80,29 +81,40 @@ class SitemapEntries
         }
 
         // The entry's own strategies take precedence over the shared ones for the classes they list.
+        $own = $strategies;
         $ownModels = [];
-        $ownSettings = [];
 
-        foreach ($strategies as $strategy) {
+        foreach ($own as $strategy) {
             if ($strategy instanceof EventDrivenStrategy) {
                 array_push($ownModels, ...$strategy->models());
-            } elseif ($strategy instanceof SettingsChanges) {
-                array_push($ownSettings, ...$strategy->settings());
             }
         }
 
-        $models = array_values(array_diff($this->sharedClasses('models'), $ownModels));
-        $settings = array_values(array_diff($this->sharedClasses('settings'), $ownSettings));
+        $models = array_values(array_diff($this->sharedModels(), $ownModels));
 
         if ($models !== []) {
             $strategies[] = new EloquentModelChanges($models);
         }
 
-        if ($settings !== []) {
-            $strategies[] = new SettingsChanges($settings);
+        foreach ($this->sharedStrategies() as $shared) {
+            array_push($strategies, ...$shared->strategies($own));
         }
 
         return $strategies;
+    }
+
+    /**
+     * Identifies the shared strategies of integration packages, for caches of dependency declarations.
+     */
+    public function sharedFingerprint(): string
+    {
+        $fingerprints = [];
+
+        foreach ($this->sharedStrategies() as $shared) {
+            $fingerprints[] = [$shared::class, $shared->fingerprint()];
+        }
+
+        return hash('sha256', serialize($fingerprints));
     }
 
     /**
@@ -147,13 +159,12 @@ class SitemapEntries
     private function validate(SitemapEntry $entry): void
     {
         $keys = [];
-        $settings = false;
         $recorded = false;
 
         foreach ($this->strategies($entry) as $strategy) {
             if (! $strategy instanceof DeploymentStrategy && ! $strategy instanceof EventDrivenStrategy
-                && ! $strategy instanceof SettingsChanges && ! $strategy instanceof MediaChanges) {
-                throw new LogicException('Sitemap strategies must implement '.DeploymentStrategy::class.' or '.EventDrivenStrategy::class.', or be a built-in strategy.');
+                && ! $strategy instanceof DependencyChangeStrategy && ! $strategy instanceof MediaChanges) {
+                throw new LogicException('Sitemap strategies must implement '.DeploymentStrategy::class.', '.EventDrivenStrategy::class.' or '.DependencyChangeStrategy::class.', or be a built-in strategy.');
             }
 
             $key = $strategy->key();
@@ -169,38 +180,46 @@ class SitemapEntries
             }
 
             $keys[$key] = true;
-            $settings = $settings || $strategy instanceof SettingsChanges;
             $recorded = $recorded || ! $strategy instanceof DeploymentStrategy;
         }
 
         // Recorded changes name the entry's page, so an entry without one could never be refreshed.
         if ($recorded && $entry->modificationPage() === null) {
-            throw new LogicException('Missing sitemap modification page for '.$entry::class.', required by its model, settings or media strategies.');
-        }
-
-        if ($settings && ! config('laravel-sitemap.settings_integration')) {
-            throw new LogicException('Enable the settings integration to track settings.');
+            throw new LogicException('Missing sitemap modification page for '.$entry::class.', required by its model, dependency or media strategies.');
         }
     }
 
-    /**
-     * @param  'models'|'settings'  $type
-     * @return list<class-string>
-     */
-    private function sharedClasses(string $type): array
+    /** @return list<class-string<Model>> */
+    private function sharedModels(): array
     {
-        $classes = config("laravel-sitemap.shared.{$type}", []);
+        $classes = config('laravel-sitemap.shared.models', []);
 
         if (! is_array($classes) || ! array_is_list($classes)) {
-            throw new LogicException("Shared sitemap {$type} must be a list of class names.");
+            throw new LogicException('Shared sitemap models must be a list of class names.');
         }
 
         foreach ($classes as $class) {
-            if (! is_string($class) || ! class_exists($class) || ($type === 'models' && ! is_a($class, Model::class, true))) {
-                throw new LogicException("Invalid class in shared sitemap {$type}.");
+            if (! is_string($class) || ! is_a($class, Model::class, true)) {
+                throw new LogicException('Invalid class in shared sitemap models.');
             }
         }
 
         return $classes;
+    }
+
+    /** @return list<SharedChangeStrategies> */
+    private function sharedStrategies(): array
+    {
+        $shared = [];
+
+        foreach ($this->container->tagged(SharedChangeStrategies::class) as $strategies) {
+            if (! $strategies instanceof SharedChangeStrategies) {
+                throw new LogicException('Services tagged '.SharedChangeStrategies::class.' must implement it.');
+            }
+
+            $shared[] = $strategies;
+        }
+
+        return $shared;
     }
 }

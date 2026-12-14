@@ -31,13 +31,12 @@
         "pestphp/pest-plugin-laravel": "^4.1||^5.0",
         "pestphp/pest-plugin-type-coverage": "^4.0||^5.0",
         "phpstan/extension-installer": "^1.4",
-        "spatie/laravel-medialibrary": "^11.21",
-        "spatie/laravel-settings": "^3.10.2"
+        "spatie/laravel-medialibrary": "^11.21"
     },
     "suggest": {
         "skyraptor/laravel-sitemap-filament-media-library": "For the optional Filament Media Library Pro integration",
-        "spatie/laravel-medialibrary": "^11.21 for the optional media tracking integration",
-        "spatie/laravel-settings": "^3.10.2 for the optional tracked settings integration"
+        "skyraptor/laravel-sitemap-spatie-settings": "For the optional Spatie Laravel Settings integration",
+        "spatie/laravel-medialibrary": "^11.21 for the optional media tracking integration"
     },
     "autoload": {
         "psr-4": {

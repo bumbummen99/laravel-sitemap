@@ -265,7 +265,7 @@ class SitemapChange extends Model
     }
 
     /**
-     * The pages the batch changed without naming a model, such as a settings change.
+     * The pages the batch changed without naming a model, such as a dependency change.
      *
      * @return list<string>
      */

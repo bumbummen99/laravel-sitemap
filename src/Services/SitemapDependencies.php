@@ -7,13 +7,13 @@ namespace SkyRaptor\LaravelSitemap\Services;
 use Illuminate\Database\Eloquent\Model;
 use SkyRaptor\LaravelSitemap\ChangeStrategies\EloquentModelChanges;
 use SkyRaptor\LaravelSitemap\ChangeStrategies\MediaChanges;
-use SkyRaptor\LaravelSitemap\ChangeStrategies\SettingsChanges;
+use SkyRaptor\LaravelSitemap\Contracts\DependencyChangeStrategy;
 use SkyRaptor\LaravelSitemap\Contracts\EventDrivenStrategy;
 use SkyRaptor\LaravelSitemap\Contracts\MediaUsageIndex;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 
 /**
- * @internal Routes model, settings and media changes to the pages of the entries depending on them.
+ * @internal Routes model, dependency and media changes to the pages of the entries depending on them.
  */
 class SitemapDependencies
 {
@@ -98,12 +98,12 @@ class SitemapDependencies
     }
 
     /**
-     * @param  class-string  $settings
+     * @param  class-string  $dependency
      * @return list<string>
      */
-    public function pagesForSettings(string $settings): array
+    public function pagesForDependency(string $dependency): array
     {
-        return $this->pages($this->index()->entriesForSettings($settings));
+        return $this->pages($this->index()->entriesForDependency($dependency));
     }
 
     /**
@@ -224,11 +224,12 @@ class SitemapDependencies
         $key = hash('sha256', serialize([
             config('laravel-sitemap.entries'),
             config('laravel-sitemap.shared'),
+            $this->entries->sharedFingerprint(),
         ]));
 
         return SitemapChangeIndex::remember($key, function (): SitemapChangeIndex {
             $byModel = [];
-            $bySettings = [];
+            $byDependency = [];
             $byMediaOwner = [];
 
             foreach ($this->entries->all() as $class => $entry) {
@@ -236,9 +237,9 @@ class SitemapDependencies
                     $byModel[$model][] = $class;
                 }
 
-                foreach ($this->entries->strategiesOf($entry, SettingsChanges::class) as $strategy) {
-                    foreach ($strategy->settings() as $settings) {
-                        $bySettings[$settings][] = $class;
+                foreach ($this->entries->strategiesOf($entry, DependencyChangeStrategy::class) as $strategy) {
+                    foreach ($strategy->dependencies() as $dependency) {
+                        $byDependency[$dependency][] = $class;
                     }
                 }
 
@@ -247,7 +248,7 @@ class SitemapDependencies
                 }
             }
 
-            return new SitemapChangeIndex($byModel, $bySettings, $byMediaOwner);
+            return new SitemapChangeIndex($byModel, $byDependency, $byMediaOwner);
         });
     }
 }

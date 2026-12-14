@@ -21,7 +21,7 @@ final class SitemapChangeIndex
     private array $entriesByModel = [];
 
     /** @var array<class-string, list<non-empty-string>> */
-    private array $entriesBySettings = [];
+    private array $entriesByDependency = [];
 
     /** @var array<class-string<Model>, list<non-empty-string>> */
     private array $entriesByMediaOwner;
@@ -30,20 +30,20 @@ final class SitemapChangeIndex
     private array $modelMatches = [];
 
     /** @var array<class-string, list<non-empty-string>> */
-    private array $settingsMatches = [];
+    private array $dependencyMatches = [];
 
     /** @var array<class-string<Model>, list<non-empty-string>> */
     private array $mediaOwnerMatches = [];
 
     /**
      * @param  array<class-string<Model>, list<non-empty-string>>  $entriesByModel
-     * @param  array<class-string, list<non-empty-string>>  $entriesBySettings
+     * @param  array<class-string, list<non-empty-string>>  $entriesByDependency
      * @param  array<class-string<Model>, list<non-empty-string>>  $entriesByMediaOwner
      */
-    public function __construct(array $entriesByModel, array $entriesBySettings, array $entriesByMediaOwner)
+    public function __construct(array $entriesByModel, array $entriesByDependency, array $entriesByMediaOwner)
     {
         $this->entriesByModel = $entriesByModel;
-        $this->entriesBySettings = $entriesBySettings;
+        $this->entriesByDependency = $entriesByDependency;
         $this->entriesByMediaOwner = $entriesByMediaOwner;
     }
 
@@ -68,12 +68,12 @@ final class SitemapChangeIndex
     }
 
     /**
-     * @param  class-string  $settings
+     * @param  class-string  $dependency
      * @return list<non-empty-string>
      */
-    public function entriesForSettings(string $settings): array
+    public function entriesForDependency(string $dependency): array
     {
-        return $this->settingsMatches[$settings] ??= $this->matchingEntries($settings, $this->entriesBySettings);
+        return $this->dependencyMatches[$dependency] ??= $this->matchingEntries($dependency, $this->entriesByDependency);
     }
 
     /** @return list<class-string<Model>> */

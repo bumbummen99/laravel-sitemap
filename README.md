@@ -96,7 +96,7 @@ List entry classes in `config/laravel-sitemap.php`:
 
 An entry declares what its URLs depend on in `changeStrategies()`; see [Change strategies](#change-strategies). Tracked Eloquent models need no trait. The package listens for `created`, `updated`, and `deleted`; an unchanged save does not request a rebuild. The optional `when` closure of `EloquentModelChanges` filters model events. On a cold start, a tracked model without a custom query contributes its latest `updated_at`.
 
-To share dependencies such as a footer across fixed URLs, set `shared.models` and `shared.settings` to lists of class names. They are added to each `SitemapEntry` that has a modification page, alongside its own dependencies. They do not invalidate per-model URL lists.
+To share dependencies such as a footer across fixed URLs, set `shared.models` to a list of model classes; integration packages provide their own shared configuration, such as the settings integration's `shared` list. They are added to each `SitemapEntry` that has a modification page, alongside its own dependencies. They do not invalidate per-model URL lists.
 
 To make the content write and sitemap record atomic, wrap writes in a transaction on the default database connection. The optional `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapChanges` trait wraps individual saves and deletes for you. Without either, the model write is already committed when the package records the event.
 
@@ -175,8 +175,8 @@ use SkyRaptor\LaravelSitemap\ChangeStrategies\EloquentModelChanges;
 use SkyRaptor\LaravelSitemap\ChangeStrategies\FileContentHash;
 use SkyRaptor\LaravelSitemap\ChangeStrategies\FileModificationTime;
 use SkyRaptor\LaravelSitemap\ChangeStrategies\MediaChanges;
-use SkyRaptor\LaravelSitemap\ChangeStrategies\SettingsChanges;
 use SkyRaptor\LaravelSitemap\ChangeStrategies\StaticTimestamp;
+use SkyRaptor\LaravelSitemapSpatieSettings\ChangeStrategies\SettingsChanges;
 
 public function changeStrategies(): array
 {
@@ -201,7 +201,7 @@ Choose a strategy by where a change comes from, so detection costs something onl
 
 Each file is read at most once per deployment however many entries depend on it, and all stored file states are loaded with one query. `FileContentHash` stores each file's hash in `sitemap_artifact_states`; its `lastmod` is the time a file's content was first observed and each time it later changes. Files are identified by their path within the application, so deploying unchanged files to a new release directory keeps their dates.
 
-`EloquentModelChanges` reacts to the listed model events immediately. By default, it invalidates only URLs for the changed model keys (including an old key when a primary key changes); set `wholeEntry: true` when the event affects every URL in the entry. Pass `when: fn (Model $model, string $event): bool` to ignore some model events; changes recorded with `LaravelSitemap::modelsChanged()` always apply. Set `mediaUpdates: false` when the entry does not show the media of those models, such as a blog index listing posts whose body images do not appear on it: media changes of the models, of media they own or show, then skip the entry, while their saves still apply. Model, settings and media strategies require an entry `modificationPage()`. Each entry may list a strategy with the same key only once.
+`EloquentModelChanges` reacts to the listed model events immediately. By default, it invalidates only URLs for the changed model keys (including an old key when a primary key changes); set `wholeEntry: true` when the event affects every URL in the entry. Pass `when: fn (Model $model, string $event): bool` to ignore some model events; changes recorded with `LaravelSitemap::modelsChanged()` always apply. Set `mediaUpdates: false` when the entry does not show the media of those models, such as a blog index listing posts whose body images do not appear on it: media changes of the models, of media they own or show, then skip the entry, while their saves still apply. Model, dependency (such as settings) and media strategies require an entry `modificationPage()`. Each entry may list a strategy with the same key only once.
 
 Deployment strategy dates apply to every URL of the entry when rendering: a URL without `lastmod`, or with an older one, gets the latest known deployment date. Custom `DeploymentStrategy` implementations must return stable fingerprints and identifiers, use inexpensive checks, and keep their dependency state unchanged while a build is running. Use `EventDrivenStrategy` to define other Eloquent event scopes; its `affectedKeys()` returns the model keys or `null` to invalidate the whole entry.
 
@@ -296,10 +296,18 @@ The default local copy suits all three platforms. On Forge it lives in the site'
 
 ### Settings integration
 
-Install `spatie/laravel-settings` version 3.10.2 or newer in the 3.x series. Set `settings_integration` to `true` in the package configuration, then declare settings on the entry:
+Install the companion integration package:
+
+```bash
+composer require skyraptor/laravel-sitemap-spatie-settings
+```
+
+When upgrading from an earlier version, remove `settings_integration` from the sitemap config, move `shared.settings` to the `shared` list of the integration's `laravel-sitemap-spatie-settings` config, and replace the core `SettingsChanges`, `TracksSitemapSettings`, and `TrackedSettings` imports with their companion-package namespaces.
+
+Then declare tracked settings on the entry:
 
 ```php
-use SkyRaptor\LaravelSitemap\ChangeStrategies\SettingsChanges;
+use SkyRaptor\LaravelSitemapSpatieSettings\ChangeStrategies\SettingsChanges;
 
 public function changeStrategies(): array
 {
@@ -307,9 +315,17 @@ public function changeStrategies(): array
 }
 ```
 
-Each tracked settings class must implement `SkyRaptor\LaravelSitemap\Contracts\TrackedSettings` and use `SkyRaptor\LaravelSitemap\Concerns\TracksSitemapSettings`. The concern saves the settings and records the affected pages in one transaction. Spatie's database repository must use Laravel's default database connection, including when it uses a custom settings property model.
+Each tracked settings class must implement `SkyRaptor\LaravelSitemapSpatieSettings\Contracts\TrackedSettings` and use `SkyRaptor\LaravelSitemapSpatieSettings\Concerns\TracksSitemapSettings`. The concern saves the settings and records the affected pages in one transaction. Spatie's database repository must use Laravel's default database connection, including when it uses a custom settings property model. The integration package automatically handles the settings cache when caching is enabled; no extra sitemap configuration is required.
 
 When settings caching is enabled, tracked settings are checked against committed page revisions. Saving tracked settings invalidates the cached values without writing to the cache; the next read fills it. If all settings caches are disabled, the package leaves Spatie's cache factory alone. Untracked settings keep Spatie's normal cache behavior.
+
+### Writing an integration package
+
+An integration tracks other kinds of dependencies through core's generic extension points:
+
+- Its change strategy implements `SkyRaptor\LaravelSitemap\Contracts\DependencyChangeStrategy`, whose `dependencies()` lists the classes the entry depends on. Subclasses match too.
+- It reports a change with `SitemapChanges::recordDependencyChange($class, $connection)`, inside the transaction of the write. `SitemapChanges::dependencyRevision($class)` identifies the current revision of the depending pages, e.g. to validate cached copies.
+- To add strategies to every entry with a modification page, it tags an implementation of `SkyRaptor\LaravelSitemap\Contracts\SharedChangeStrategies` with that interface name in its service provider. `strategies()` receives the entry's own strategies, which take precedence; `fingerprint()` must change whenever its shared configuration does.
 
 ### Other changes
 

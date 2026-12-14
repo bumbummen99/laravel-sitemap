@@ -84,17 +84,18 @@ composer lint
    publication while another build runs or if the build fails.
 
 The build only needs the `SitemapEntry` contract. Sources that also track
-model, settings, or media changes implement `TrackedSitemapEntry`; the
-`TracksSitemapEntryChanges` concern supplies the default tracking behavior.
+model or media changes can add those change strategies; the
+`TracksSitemapEntryChanges` concern supplies the default model-tracking behavior.
 
 ### Revisioned caches
 
-Page cache keys identify both the page and its revision. Tracked settings use
-Spatie's regular cache events, with a cache that checks the revision captured
-before settings were loaded. The `TracksSitemapSettings` concern saves the
-settings and records the affected pages in one transaction on Laravel's
-default connection. The next read fills the cache. Neither cache shares
-values read inside a transaction.
+Page cache keys identify both the page and its revision. Spatie Settings support lives in the companion
+`skyraptor/laravel-sitemap-spatie-settings` package. Its cache checks the page
+revision (`SitemapChanges::dependencyRevision()`) captured before settings were
+loaded; its `TracksSitemapSettings` concern saves the settings and records
+affected pages in one transaction on
+Laravel's default connection. The next read fills the cache. Neither cache
+shares values read inside a transaction.
 
 ## Tests
 

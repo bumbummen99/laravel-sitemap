@@ -7,7 +7,6 @@ return [
 
     'shared' => [
         'models' => [],
-        'settings' => [],
     ],
 
     'deployment_baseline' => false,
@@ -46,8 +45,6 @@ return [
         'stale_while_revalidate' => 60,
         'stale_if_error' => 86400,
     ],
-
-    'settings_integration' => false,
 
     // Optional, requires spatie/laravel-medialibrary: the model owning the media, e.g. Post::class,
     // a library model such as Filament Media Library's MediaLibraryItem::class (see the companion package

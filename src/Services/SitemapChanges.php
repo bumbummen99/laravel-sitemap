@@ -11,6 +11,7 @@ use LogicException;
 use SkyRaptor\LaravelSitemap\Contracts\SitemapEntry;
 use SkyRaptor\LaravelSitemap\Enums\GenerationMode;
 use SkyRaptor\LaravelSitemap\Jobs\GenerateSitemap;
+use SkyRaptor\LaravelSitemap\Models\PageModification;
 use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 
 class SitemapChanges
@@ -29,6 +30,41 @@ class SitemapChanges
         if ($pages !== []) {
             self::request($pages, $connection, full: false);
         }
+    }
+
+    /**
+     * Record a change of the given class on every page whose entry depends on it through a
+     * DependencyChangeStrategy.
+     *
+     * @param  class-string  $dependency
+     */
+    public static function recordDependencyChange(string $dependency, ?string $connection = null): void
+    {
+        self::record(app(SitemapDependencies::class)->pagesForDependency($dependency), $connection);
+    }
+
+    /**
+     * Identifies the committed and pending revisions of the pages depending on the given class,
+     * e.g. to tell whether a cached copy of it is still current.
+     *
+     * @param  class-string  $dependency
+     */
+    public static function dependencyRevision(string $dependency): string
+    {
+        $pages = app(SitemapDependencies::class)->pagesForDependency($dependency);
+
+        if ($pages === []) {
+            throw new LogicException("No sitemap pages depend on {$dependency}.");
+        }
+
+        $versions = PageModification::versionsFor($pages);
+        $revision = [];
+
+        foreach ($pages as $page) {
+            $revision[] = [$page, $versions[$page] ?? 0];
+        }
+
+        return hash('sha256', json_encode($revision, JSON_THROW_ON_ERROR));
     }
 
     /**
