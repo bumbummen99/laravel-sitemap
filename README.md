@@ -14,10 +14,10 @@ Incremental sitemap generation with durable change tracking, on a queue worker o
 
 ## Installation
 
-Install the `v0.1.0-beta.2` release via Composer. PHP's zlib extension is optional; when installed, it reduces stored sitemap entry data:
+Install the latest release via Composer. PHP's zlib extension is optional; when installed, it reduces stored sitemap entry data:
 
 ```bash
-composer require skyraptor/laravel-sitemap:v0.1.0-beta.2
+composer require skyraptor/laravel-sitemap
 ```
 
 You may publish all of the package's resources at once:
