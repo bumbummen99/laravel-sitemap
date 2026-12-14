@@ -14,11 +14,6 @@ return [
 
     'deployment_baseline' => false,
 
-    // Identifies the deployed code and content, e.g. env('SITEMAP_RELEASE') set to the commit hash.
-    // When set, `sitemap:generate --deployment` skips change detection for a release it already
-    // synchronized. Leave it null to check every deployment.
-    'release' => null,
-
     // 'queue' rebuilds on a worker; 'request' rebuilds in the next sitemap request;
     // 'auto' uses 'request' when the default queue connection is sync.
     'generation' => 'auto',

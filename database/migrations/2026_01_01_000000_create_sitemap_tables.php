@@ -164,7 +164,6 @@ return new class extends Migration
         Schema::create('sitemap_deployment', function (Blueprint $table): void {
             $table->unsignedTinyInteger('id')->primary();
             $table->timestamp('deployed_at');
-            $table->string('release', 64)->nullable();
         });
 
         // One row per file a strategy depends on, shared by every entry depending on it.

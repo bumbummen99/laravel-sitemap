@@ -224,7 +224,6 @@ class SitemapDependencies
         $key = hash('sha256', serialize([
             config('laravel-sitemap.entries'),
             config('laravel-sitemap.shared'),
-            config('laravel-sitemap.release'),
         ]));
 
         return SitemapChangeIndex::remember($key, function (): SitemapChangeIndex {
