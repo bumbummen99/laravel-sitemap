@@ -10,8 +10,6 @@ return [
         'settings' => [],
     ],
 
-    'load_migrations' => true,
-
     'deployment_baseline' => false,
 
     // 'queue' rebuilds on a worker; 'request' rebuilds in the next sitemap request;
