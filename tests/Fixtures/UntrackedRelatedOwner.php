@@ -6,4 +6,4 @@ namespace SkyRaptor\LaravelSitemap\Tests\Fixtures;
 
 use Illuminate\Database\Eloquent\Model;
 
-final class UntrackedMediaOwner extends Model {}
+final class UntrackedRelatedOwner extends Model {}

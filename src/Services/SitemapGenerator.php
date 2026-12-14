@@ -15,6 +15,7 @@ use SkyRaptor\LaravelSitemap\Enums\RenderOutcome;
 use SkyRaptor\LaravelSitemap\Jobs\RenderSitemapEntry;
 use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 use SkyRaptor\LaravelSitemap\Models\SitemapSnapshot;
+use SkyRaptor\LaravelSitemap\Support\Deadline;
 use Throwable;
 
 /**
@@ -79,10 +80,10 @@ class SitemapGenerator
      * process. Render jobs join in rendering outdated entries while chunks are left. Without
      * pending work, republish the committed snapshot if an earlier attempt failed to activate it.
      *
-     * @param  float|null  $deadline  A microtime() after which no further batch starts.
+     * @param  Deadline|null  $deadline  After which no further batch starts.
      * @param  bool  $takeOver  Render chunks other workers lease too, e.g. when retrying a job that died.
      */
-    public function tryGeneratePending(?float $deadline = null, bool $takeOver = false): GenerationAttempt
+    public function tryGeneratePending(?Deadline $deadline = null, bool $takeOver = false): GenerationAttempt
     {
         $connection = $this->connectionOutsideTransaction();
 
@@ -117,7 +118,7 @@ class SitemapGenerator
      *
      * @param  (Closure(): void)|null  $moreWork  Called while chunks are left to reserve, to enlist another worker.
      */
-    public function renderEntry(string $build, string $entryKey, ?float $deadline = null, bool $takeOver = false, ?Closure $moreWork = null): RenderOutcome
+    public function renderEntry(string $build, string $entryKey, ?Deadline $deadline = null, bool $takeOver = false, ?Closure $moreWork = null): RenderOutcome
     {
         $connection = $this->connectionOutsideTransaction();
 
@@ -135,7 +136,7 @@ class SitemapGenerator
      *
      * @return bool Whether it is ready to publish.
      */
-    private function advance(Connection $connection, string $build, ?float $deadline, bool $parallel, bool $takeOver): bool
+    private function advance(Connection $connection, string $build, ?Deadline $deadline, bool $parallel, bool $takeOver): bool
     {
         do {
             // Rendered first, so the step lock never waits for a render in progress.
@@ -160,7 +161,7 @@ class SitemapGenerator
      *
      * @return bool Whether every entry is rendered.
      */
-    private function render(Connection $connection, string $build, ?float $deadline, bool $parallel, bool $takeOver): bool
+    private function render(Connection $connection, string $build, ?Deadline $deadline, bool $parallel, bool $takeOver): bool
     {
         $entries = $this->planner->entries();
         $unrendered = $this->builds->unrenderedEntries();
@@ -242,9 +243,9 @@ class SitemapGenerator
         }
     }
 
-    private static function expired(?float $deadline): bool
+    private static function expired(?Deadline $deadline): bool
     {
-        return $deadline !== null && microtime(true) >= $deadline;
+        return $deadline?->passed() ?? false;
     }
 
     private function connectionOutsideTransaction(): Connection

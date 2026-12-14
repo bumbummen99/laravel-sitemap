@@ -5,9 +5,8 @@ declare(strict_types=1);
 namespace SkyRaptor\LaravelSitemap\Services;
 
 use Illuminate\Database\Eloquent\Model;
-use SkyRaptor\LaravelSitemap\Support\MediaOwners;
 
-/** Records changes Eloquent events cannot observe, such as bulk writes and media changes. */
+/** Records changes Eloquent events cannot observe, such as bulk writes and related-data changes. */
 class LaravelSitemap
 {
     public function __construct(private readonly SitemapDependencies $dependencies) {}
@@ -23,22 +22,28 @@ class LaravelSitemap
         $this->dependencies->recordModelChanges($model, $keys, $connection);
     }
 
-    /** Media of a model of the single configured media owner changed. */
-    public function mediaChanged(int|string $key): void
-    {
-        $this->ownerMediaChanged(MediaOwners::fromConfiguration()->single(), [$key]);
-    }
-
     /**
-     * Media of the given owner models changed. Entries tracking the owner, records showing its media
-     * (found by MediaUsageIndex implementations) and entries with a matching MediaChanges strategy are refreshed.
+     * Related data of the given owner models changed. Refreshes owner URLs, records found by
+     * RelatedModelUsageIndex implementations, and entries with a matching RelatedChangeStrategy.
      *
      * @param  class-string<Model>  $owner
      * @param  list<int|string>  $keys
      */
-    public function ownerMediaChanged(string $owner, array $keys): void
+    public function relatedChanged(string $owner, array $keys): void
     {
-        $this->dependencies->recordMediaChanges($owner, $keys);
+        $this->dependencies->recordRelatedChanges($owner, $keys);
+    }
+
+    /**
+     * Like relatedChanged(), but leaves the owners' own URLs alone, e.g. when the owner models were
+     * saved and their model events already recorded them.
+     *
+     * @param  class-string<Model>  $owner
+     * @param  list<int|string>  $keys
+     */
+    public function relatedDependentsChanged(string $owner, array $keys): void
+    {
+        $this->dependencies->recordRelatedUserChanges($owner, $keys);
     }
 
     /** @return list<class-string<Model>> Models tracked by the configured entries. */

@@ -12,6 +12,7 @@ use SkyRaptor\LaravelSitemap\Enums\GenerationAttempt;
 use SkyRaptor\LaravelSitemap\Models\SitemapChange;
 use SkyRaptor\LaravelSitemap\Services\SitemapGenerator;
 use SkyRaptor\LaravelSitemap\Services\SitemapSnapshotCache;
+use SkyRaptor\LaravelSitemap\Support\Deadline;
 use Throwable;
 
 class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
@@ -52,12 +53,12 @@ class GenerateSitemap implements ShouldBeUniqueUntilProcessing, ShouldQueue
     public function handle(SitemapGenerator $generator, SitemapSnapshotCache $cache): void
     {
         // A backlog drains in bounded batches back to back; half the timeout leaves room for the last one.
-        $deadline = microtime(true) + $this->timeout / 2;
+        $deadline = Deadline::in($this->timeout / 2);
 
         do {
             // An attempt that died may still lease a chunk, so a retry takes chunks over.
             $attempt = $generator->tryGeneratePending($deadline, takeOver: $this->attempts() > 1);
-        } while ($attempt === GenerationAttempt::Behind && microtime(true) < $deadline);
+        } while ($attempt === GenerationAttempt::Behind && ! $deadline->passed());
 
         if ($attempt->continuesElsewhere()) {
             return;
