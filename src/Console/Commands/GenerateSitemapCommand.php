@@ -39,14 +39,7 @@ class GenerateSitemapCommand extends Command
         }
 
         if ($this->option('deployment')) {
-            $release = config('laravel-sitemap.release');
-            $release = is_scalar($release) && (string) $release !== '' ? (string) $release : null;
-
-            if ($release !== null && SitemapDeployment::isSynchronized($release)) {
-                $this->info("Release [{$release}] is already synchronized.");
-            } else {
-                SitemapDeployment::requestRebuild($release);
-            }
+            SitemapDeployment::requestRebuild();
         }
 
         SitemapChanges::requestEntryRebuild($entries);

@@ -557,37 +557,6 @@ it('keeps content hash dates when the same file is deployed from another release
     }
 });
 
-it('skips change detection for a release that was already synchronized', function (): void {
-    $path = tempnam(sys_get_temp_dir(), 'sitemap-release-');
-
-    if ($path === false) {
-        throw new RuntimeException('Unable to create a release test file.');
-    }
-
-    try {
-        file_put_contents($path, 'first');
-        config(['laravel-sitemap.entries' => [contentHashEntry('https://example.test/release', $path)], 'laravel-sitemap.release' => 'abc123']);
-        $this->travelTo(Carbon::parse('2026-04-01 UTC'));
-        $this->artisan('sitemap:generate', ['--deployment' => true])->assertSuccessful();
-        Bus::dispatchNow(new GenerateSitemap);
-
-        file_put_contents($path, 'second');
-        $this->travelTo(Carbon::parse('2026-04-02 UTC'));
-        $this->artisan('sitemap:generate', ['--deployment' => true])
-            ->expectsOutputToContain('Release [abc123] is already synchronized.')
-            ->assertSuccessful();
-        Bus::dispatchNow(new GenerateSitemap);
-        expect(DB::table('sitemap_artifact_states')->value('last_modified_at'))->toBe('2026-04-01 00:00:00');
-
-        config(['laravel-sitemap.release' => 'def456']);
-        $this->artisan('sitemap:generate', ['--deployment' => true])->assertSuccessful();
-        Bus::dispatchNow(new GenerateSitemap);
-        expect(DB::table('sitemap_artifact_states')->value('last_modified_at'))->toBe('2026-04-02 00:00:00');
-    } finally {
-        unlink($path);
-    }
-});
-
 it('re-renders keyed entries when a deployment dependency file changes its modification time', function (): void {
     $path = tempnam(sys_get_temp_dir(), 'sitemap-mtime-');
 
